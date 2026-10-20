@@ -82,3 +82,11 @@ def test_parallel_run_equals_serial_run(tmp_path, serial, n_ranks):
     parallel = _run(ARGS, n_ranks, tmp_path / f"np{n_ranks}")
 
     _assert_same_results(serial, parallel)
+
+
+@requires_mpirun
+def test_matlab_split_passes_grid_distribution_check(tmp_path):
+    parallel = _run(ARGS, 3, tmp_path / "np3")
+
+    log_rank_0 = (parallel / "ebfm.log.0").read_text()
+    assert "Checked that each column is held by exactly one of the 3 MPI ranks" in log_rank_0
