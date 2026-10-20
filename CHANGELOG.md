@@ -56,6 +56,7 @@ SPDX-License-Identifier: CC-BY-4.0
     * Snow and firn model: heat conduction needing more than 1000000 sub-steps, fresh snow or melt needing more than 1000 grid-shift passes, melt removing more mass than the column holds, or a fresh snow density below 3 kg m-3 (`MIN_PLAUSIBLE_FRESH_SNOW_DENSITY`). A stability time step below 1 s gets a warning, since the solve then slows down.
     * Received fields: any NaN, for every field and component, and values outside the plausible range of the field, defined so far for the surface temperature from ICON-Land (`PLAUSIBLE_SURFACE_TEMPERATURE`). The error names the field and the component. With YAC, this also catches points the interpolation stack does not reach, which previously carried arbitrary values from uninitialized memory.
 * A run on a partitioned Elmer mesh (`--is-partitioned-elmer-mesh`) whose number of MPI ranks differs from the number of partitions now stops with an error. Each rank computes one partition, so such a run previously skipped partitions without notice. `--allow-partition-mismatch` allows it, with a warning, e.g. to compute a single partition with `--use-part`. https://github.com/EBFMorg/EBFM/pull/XXX
+* A NetCDF grid (`--netcdf-mesh`) can now run on several MPI ranks like a MATLAB grid: each rank computes a contiguous block of the columns, and rank 0 writes the output file, which is identical to that of a run on a single rank. https://github.com/EBFMorg/EBFM/pull/XXX
 
 # v0.8.0
 
