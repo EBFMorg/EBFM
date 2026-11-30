@@ -19,7 +19,14 @@ from .config import TimeConfig, GridConfig, ColumnDiscretizationConfig, OutputCo
 from .grid import GridInputType, GridDict, ShadingMethod, domain_mean, number_of_columns, validate_grid
 from .restart import validate_all_variables_present, validate_variable_shape
 
-from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
+from .constants import (
+    DAYS_PER_YEAR,
+    LATENT_HEAT_OF_FUSION,
+    MELTING_POINT,
+    MIN_ICE_THICKNESS_GLACIER,
+    SECONDS_PER_DAY,
+    WATER_DENSITY,
+)
 
 import logging
 
@@ -259,8 +266,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             logger.debug("... for grid type ELMERXIOS.")
             mesh.z_cells, h_cells = read_dem_xios(config.dem_file, mesh)
             grid["z"] = mesh.z_cells
-            min_thickness_glacier = 1.0  # minimum ice thickness to consider grid cell as glacier (m)
-            grid["mask"] = (h_cells > min_thickness_glacier).astype(int)
+            grid["mask"] = (h_cells > MIN_ICE_THICKNESS_GLACIER).astype(int)
 
         if "mask" not in grid:
             grid["mask"] = np.ones_like(grid["x"])  # treats every grid cell as glacier
