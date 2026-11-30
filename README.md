@@ -327,6 +327,12 @@ of EBFM's own energy balance (kept as diagnostic `ebm_*`). ICON-Land is coupled 
 separate YAC component (`icon-land`) independent of the ICON atmosphere coupling.
 Note that the abbreviation `--couple-to-icon` is ambiguous and no longer accepted.
 
+With `--couple-to-elmer-ice`, EBFM sends `T_ice`, `smb_to_elmer`, and `runoff_to_elmer` to Elmer/Ice and
+receives `surface_elevation` and `ice_thickness` from it. All five fields must be declared for the Elmer component
+in the coupling configuration (`--coupler-config`); the run stops at startup if `ice_thickness` is missing. The
+received ice thickness updates the glacier mask, which currently affects layer merging/splitting and the ice fraction
+sent to ICON-Land, but does not yet stop the firn model on columns that become inactive.
+
 Note that the coupling uses the Python bindings of YAC. Additionally, EBFM must
 be run in a MPMD (multiple process multiple data) run.
 Follow the install instructions from above and run the example command for a coupled simulation with Elmer/Ice and ICON:
