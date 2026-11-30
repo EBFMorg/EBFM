@@ -13,7 +13,7 @@ from .base import Component, ExchangeKeySet
 
 from ebfm.coupling.fields import FieldSet, Field, ExchangeType, Timestep
 from ebfm.core.config import ComponentId
-from ebfm.core.constants import DAYS_PER_YEAR
+from ebfm.core.constants import DAYS_PER_YEAR, MIN_ICE_THICKNESS_GLACIER
 from ebfm.core.grid import GridDict
 from ebfm.core import logging
 
@@ -153,6 +153,33 @@ class ElmerIce(Component):
         )
 
         grid["z"] = surface_elevation
+
+    def update_mask(self, grid: GridDict, ice_thickness: np.ndarray):
+        """
+        Update the glacier mask from the ice thickness Elmer/Ice reports back.
+
+        A column is glacier (mask = 1) where the ice is thicker than MIN_ICE_THICKNESS_GLACIER. This is bookkeeping
+        only: the mask is currently read by the snow model's layer merging/splitting and by the ice fraction sent to
+        ICON-Land, but it does not stop the firn model on columns that become inactive. The array length never
+        changes, only the 0/1 values flip.
+
+        @param[in,out] grid grid whose mask is updated in place
+        @param[in] ice_thickness ice thickness received from Elmer/Ice, one value per column
+
+        @raises AssertionError if the received thickness does not cover the grid or contains NaN
+        """
+        assert ice_thickness.shape == grid["mask"].shape, (
+            f"Component '{self.name}' reported an ice thickness of shape {ice_thickness.shape}, "
+            f"expected one value per column, i.e. shape {grid['mask'].shape}."
+        )
+
+        nan = np.isnan(ice_thickness)
+        assert not nan.any(), (
+            f"Component '{self.name}' reported NaN for ice_thickness at columns {np.flatnonzero(nan)}. "
+            "Check the coupling configuration or the ice thickness Elmer/Ice sends."
+        )
+
+        grid["mask"] = (ice_thickness > MIN_ICE_THICKNESS_GLACIER).astype(int)
 
     def _map_per_timestep_to_per_year(self, x_per_timestep: np.ndarray) -> np.ndarray:
         """
