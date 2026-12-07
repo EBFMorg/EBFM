@@ -7,6 +7,7 @@ SPDX-License-Identifier: CC-BY-4.0
 # develop
 
 * Coupled Elmer/Ice runs (`--couple-to-elmer-ice`) now receive `ice_thickness` from Elmer/Ice and update the glacier mask: a column is glacier where the thickness is at least `MIN_ICE_THICKNESS_GLACIER` (1 m), the same threshold used when reading a DEM. The mask array keeps its length; only the 0/1 values change. The mask controls the ice fraction sent to ICON-Land and whether layer merging/splitting runs on a column, so a column that changes state switches its layer management; its existing layers are not adapted to the new state. Columns that become inactive still run the firn model. `ice_thickness` must be declared for the Elmer component in the coupling configuration (`--coupler-config`) next to `surface_elevation`; the run stops at startup if it is missing. A received thickness outside 0 to 10000 m (`PLAUSIBLE_ICE_THICKNESS`) stops the run. https://github.com/EBFMorg/EBFM/pull/227
+* The DEM file of `--netcdf-dem-mesh-unstructured` is now checked when it is read: a missing or non-finite `zs` or `h` at any node, or an `h` outside `PLAUSIBLE_ICE_THICKNESS`, stops the run. Previously, missing values entered the surface elevation and the glacier mask as their raw fill values. https://github.com/EBFMorg/EBFM/pull/227
 
 # v0.9.0
 

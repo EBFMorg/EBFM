@@ -10,6 +10,7 @@ import argparse
 import numpy as np
 from numpy.typing import NDArray
 
+from ebfm.core.constants import PLAUSIBLE_ICE_THICKNESS
 from ebfm.grid.elmer.mesh import TriangleMesh
 import ebfm.grid.elmer.parser
 
@@ -101,6 +102,28 @@ def read_elmer_mesh(
     )
 
 
+def _vertex_values(raw: NDArray, name: str, dem_file: Path) -> NDArray:
+    """Values of a DEM variable per vertex.
+
+    Args:
+        raw (NDArray): the variable as netCDF4 returns it, a masked array where the file has missing values
+        name (str): name of the variable, for the error message
+        dem_file (Path): DEM file the variable was read from, for the error message
+    Returns:
+        NDArray: the values as a plain array
+    Raises:
+        ValueError: if a vertex value is missing or not finite
+    """
+    values = np.ma.getdata(raw)
+    invalid = np.ma.getmaskarray(raw) | ~np.isfinite(values)
+    if invalid.any():
+        raise ValueError(
+            f"`{name}` in DEM file {dem_file} is missing or not finite at {int(invalid.sum())} of {invalid.size} "
+            f"vertices, e.g. at vertex index {np.flatnonzero(invalid)[:5].tolist()}."
+        )
+    return values
+
+
 def read_dem_xios(dem_file: Path, mesh: TriangleMesh):
     """Read digital elevation model (DEM) file.
 
@@ -113,21 +136,32 @@ def read_dem_xios(dem_file: Path, mesh: TriangleMesh):
         mesh (TriangleMesh): Mesh object with vertex and cell information
     Returns:
         tuple: (z, h) arrays with cell-center values in meters
+    Raises:
+        ValueError: if a vertex value of zs or h is missing or not finite, or h is outside PLAUSIBLE_ICE_THICKNESS
     """
     assert dem_file.is_file(), f"DEM file {dem_file} does not exist."
 
     import netCDF4
 
-    nc = netCDF4.Dataset(dem_file)
+    with netCDF4.Dataset(dem_file) as nc:
+        raw_zs = np.squeeze(nc["zs"][:])
+        raw_h = np.squeeze(nc["h"][:])
 
-    # Read vertex data from nc file
-    zs_vertices = np.squeeze(nc["zs"][:]).data
-    h_vertices = np.squeeze(nc["h"][:]).data
+    zs_vertices = _vertex_values(raw_zs, "zs", dem_file)
+    h_vertices = _vertex_values(raw_h, "h", dem_file)
 
     assert len(zs_vertices) == len(mesh.x_vertices), (
         f"Surface mesh ({len(zs_vertices)} vertices) and Elmer mesh "
         f"({len(mesh.x_vertices)} vertices) do not have the same number of vertices"
     )
+
+    low, high = PLAUSIBLE_ICE_THICKNESS
+    outside = (h_vertices < low) | (h_vertices > high)
+    if outside.any():
+        raise ValueError(
+            f"`h` in DEM file {dem_file} is outside [{low:g}, {high:g}] m at {int(outside.sum())} of {outside.size} "
+            f"vertices, e.g. {h_vertices[outside][:5].tolist()} at vertex index {np.flatnonzero(outside)[:5].tolist()}."
+        )
 
     # Map vertex values to cell centers by arithmetic averaging (scalar fields)
     n_cells = mesh.cell_to_vertex.shape[0]

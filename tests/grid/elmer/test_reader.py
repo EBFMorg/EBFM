@@ -59,6 +59,26 @@ class TestReadDemXios(unittest.TestCase):
         with self.assertRaises(AssertionError):
             read_dem_xios(dem_file, self.mesh)
 
+    def test_invalid_vertex_values_are_rejected(self):
+        """Missing values, NaN and implausible thicknesses would otherwise decide the glacier mask silently."""
+        zs = [100.0, 200.0, 300.0, 400.0]
+        h = [0.0, 3.0, 6.0, 9.0]
+        cases = {
+            "missing zs": (np.ma.masked_array(zs, mask=[0, 1, 0, 0]), h, "`zs` in DEM file"),
+            "missing h": (zs, np.ma.masked_array(h, mask=[0, 1, 0, 0]), "`h` in DEM file"),
+            "NaN h": (zs, [0.0, np.nan, 6.0, 9.0], "`h` in DEM file"),
+            "negative fill value h": (zs, [0.0, -9999.0, 6.0, 9.0], "is outside [0, 10000] m"),
+            "too thick h": (zs, [0.0, 3.0, 6.0, 2.0e4], "is outside [0, 10000] m"),
+        }
+
+        for name, (case_zs, case_h, message) in cases.items():
+            with self.subTest(name):
+                dem_file = self._write_dem(zs=case_zs, h=case_h)
+
+                with self.assertRaises(ValueError) as context:
+                    read_dem_xios(dem_file, self.mesh)
+                self.assertIn(message, str(context.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
