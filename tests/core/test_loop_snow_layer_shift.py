@@ -55,16 +55,7 @@ def _make_case(C):
     subD = DENSITY_BASE + DENSITY_STEP * np.arange(NL)
     subW = WATER_BASE + WATER_STEP * np.arange(NL)
 
-    grid = {
-        "gpsum": GPSUM,
-        "nl": NL,
-        "max_subZ": MAX_SUBZ,
-        "doubledepth": False,
-        "split": np.array([15]),
-        # Layer merging/splitting does its own shifts and its own runoff_irr_deep
-        # credit; switch it off so these tests see the snowfall/melt shifts alone.
-        "mask": np.zeros(GPSUM, dtype=int),
-    }
+    grid = {}
     OUT = {
         "subZ": np.tile(subZ, (GPSUM, 1)),
         "subD": np.tile(subD, (GPSUM, 1)),
@@ -100,7 +91,9 @@ class TestColumnShift(unittest.TestCase):
         self.LOOP_SNOW = LOOP_SNOW
         self.C = INIT.init_constants()
         self.phys = {"snow_compaction": "firn+snow", "percolation": "normal"}
-        self.column = ColumnDiscretizationConfig()
+        # Layer merging/splitting does its own shifts and its own runoff_irr_deep
+        # credit; switch it off so these tests see the snowfall/melt shifts alone.
+        self.column = ColumnDiscretizationConfig(nl=NL, max_subZ=MAX_SUBZ, doubledepth=False)
 
     def _step(self, grid, OUT, IN):
         self.LOOP_SNOW.main(self.C, OUT, IN, 1.0 / 24.0, grid, self.phys, self.column)
