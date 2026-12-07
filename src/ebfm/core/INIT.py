@@ -270,7 +270,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             grid["mask"] = glacier_mask(h_cells)
 
         if "mask" not in grid:
-            grid["mask"] = np.ones_like(grid["x"])  # treats every grid cell as glacier
+            grid["mask"] = np.ones_like(grid["x"], dtype=int)  # treats every grid cell as glacier
 
         grid["slope_x"] = np.zeros_like(grid["x"])  # test values!
         grid["slope_y"] = np.zeros_like(grid["x"])  # test values!
@@ -295,7 +295,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         grid["slope_x"], grid["slope_y"] = mesh.vertex_surface_gradient()
         grid["slope_beta"] = np.arctan(np.hypot(grid["slope_x"], grid["slope_y"]))
         grid["slope_gamma"] = slope_azimuth(grid["slope_x"], grid["slope_y"])
-        grid["mask"] = np.ones_like(grid["x"])  # treats every grid cell as glacier
+        grid["mask"] = np.ones_like(grid["x"], dtype=int)  # treats every grid cell as glacier
         grid["mesh"] = mesh
     elif config.grid_type in (GridInputType.MATLAB, GridInputType.NETCDF):  # Read grid and elevations from a file
         # ---------------------------------------------------------------------
@@ -337,7 +337,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         grid["column_id"] = ind
 
         # Store 1-D (vectorized) grid information
-        grid["mask"] = mask_2D.flat[ind]
+        grid["mask"] = mask_2D.flat[ind].astype(int)
         grid["x"] = grid["x_2D"].flat[ind]
         grid["y"] = grid["y_2D"].flat[ind]
         grid["z"] = grid["z_2D"].flat[ind]

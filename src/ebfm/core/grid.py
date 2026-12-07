@@ -111,7 +111,7 @@ def validate_grid(grid: GridDict) -> None:
     gpsum = number_of_columns(grid)
     assert gpsum > 0, "Grid must have at least one column."
 
-    # Compared by value, not dtype: the mask is uint8 (MATLAB), float64 (ELMER, CUSTOM) or int64 (ELMERXIOS).
+    assert np.issubdtype(mask.dtype, np.integer), f"Grid mask must be integer, got dtype {mask.dtype}."
     assert np.isin(mask, (0, 1)).all(), f"Grid mask must contain only 0 and 1, got values {np.unique(mask)}."
 
     number_of_glacier_cells = int(np.sum(mask == 1))
