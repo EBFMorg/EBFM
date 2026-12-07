@@ -20,6 +20,7 @@ MATLAB or NetCDF grid the flat index of the column in the 2-D fields (`ind`). So
 restores the column order of the whole domain.
 """
 
+from collections.abc import Callable
 from enum import Enum
 from typing import Any
 
@@ -128,6 +129,26 @@ def validate_grid(grid: GridDict) -> None:
 
     assert np.issubdtype(grid["column_id"].dtype, np.integer), "Column ids must be integers."
     assert len(np.unique(grid["column_id"])) == gpsum, "Column ids must be unique."
+
+
+_MAX_REPORTED_COLUMNS = 5
+
+
+def column_label(grid: GridDict, i: int) -> str:
+    """Name column i in a message, with its location if the grid has one."""
+    if "lat" in grid and "lon" in grid:
+        return f"column {i} (lat={grid['lat'][i]:.4f}, lon={grid['lon'][i]:.4f})"
+    return f"column {i}"
+
+
+def report_columns(header: str, bad: NDArray[np.intp], grid: GridDict, column_details: Callable[[int], str]) -> str:
+    """header, then one line per bad column (at most _MAX_REPORTED_COLUMNS) from column_details(i)."""
+    lines = [header]
+    for i in bad[:_MAX_REPORTED_COLUMNS]:
+        lines.append(f"  {column_label(grid, i)}: {column_details(i)}")
+    if bad.size > _MAX_REPORTED_COLUMNS:
+        lines.append(f"  ... and {bad.size - _MAX_REPORTED_COLUMNS} more columns")
+    return "\n".join(lines)
 
 
 def domain_mean(values, comm) -> float:

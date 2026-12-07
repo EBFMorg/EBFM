@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from ebfm.core import logging
 from ebfm.core.constants import MIN_PLAUSIBLE_FRESH_SNOW_DENSITY, MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE
+from ebfm.core.grid import column_label, report_columns
 
 logger = logging.getLogger(__name__)
 
@@ -22,14 +23,6 @@ MAX_SHIFT_PASSES = 1000  # Snowfall or melt grid-shift passes per time step, usu
 
 # Heat-conduction stability time steps below this get a warning; usually they are a minute or more.
 WARN_DT_STAB_SECONDS = 1.0
-
-_MAX_REPORTED_COLUMNS = 5
-
-
-def _column_label(grid, i: int) -> str:
-    if "lat" in grid and "lon" in grid:
-        return f"column {i} (lat={grid['lat'][i]:.4f}, lon={grid['lon'][i]:.4f})"
-    return f"column {i}"
 
 
 def _heat_conduction_nonfinite(OUT) -> dict[str, NDArray[np.bool_]]:
@@ -59,11 +52,8 @@ def heat_conduction_inputs_finite(OUT) -> bool:
 def _describe_nonfinite_heat_conduction_inputs(OUT, grid) -> str:
     nonfinite = _heat_conduction_nonfinite(OUT)
     bad = np.flatnonzero(np.any([mask.any(axis=1) for mask in nonfinite.values()], axis=0))
-    lines = [
-        f"Non-finite heat conduction input in {bad.size} of {OUT['Tsurf'].size} columns. "
-        "Check the forcing, the coupling fields and the restart file."
-    ]
-    for i in bad[:_MAX_REPORTED_COLUMNS]:
+
+    def column_details(i):
         causes = []
         if nonfinite["Tsurf"][i, 0]:
             causes.append(f"Tsurf={OUT['Tsurf'][i]}")
@@ -71,29 +61,33 @@ def _describe_nonfinite_heat_conduction_inputs(OUT, grid) -> str:
             layers = np.flatnonzero(nonfinite[name][i])
             if layers.size:
                 causes.append(f"{name} non-finite in layers {layers.tolist()}")
-        lines.append(f"  {_column_label(grid, i)}: " + "; ".join(causes))
-    if bad.size > _MAX_REPORTED_COLUMNS:
-        lines.append(f"  ... and {bad.size - _MAX_REPORTED_COLUMNS} more columns")
-    return "\n".join(lines)
+        return "; ".join(causes)
+
+    return report_columns(
+        f"Non-finite heat conduction input in {bad.size} of {OUT['Tsurf'].size} columns. "
+        "Check the forcing, the coupling fields and the restart file.",
+        bad,
+        grid,
+        column_details,
+    )
 
 
 def _describe_implausible_subT(OUT, grid) -> str:
     """Explain the columns with a layer 1..nl-1 colder than MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE."""
     subT = OUT["subT"][:, 1:]
     bad = np.flatnonzero((subT < MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE).any(axis=1))
-    lines = [
-        f"subT < {MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE:g} K in {bad.size} of {subT.shape[0]} columns. "
-        "Temperatures in deg C or fill values in the forcing, the coupling fields or the restart file?"
-    ]
-    for i in bad[:_MAX_REPORTED_COLUMNS]:
+
+    def column_details(i):
         layers = np.flatnonzero(subT[i] < MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE) + 1
-        lines.append(
-            f"  {_column_label(grid, i)}: Tsurf={OUT['Tsurf'][i]:.6g}; "
-            f"layers {layers.tolist()}, min {subT[i].min():.6g} K"
-        )
-    if bad.size > _MAX_REPORTED_COLUMNS:
-        lines.append(f"  ... and {bad.size - _MAX_REPORTED_COLUMNS} more columns")
-    return "\n".join(lines)
+        return f"Tsurf={OUT['Tsurf'][i]:.6g}; layers {layers.tolist()}, min {subT[i].min():.6g} K"
+
+    return report_columns(
+        f"subT < {MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE:g} K in {bad.size} of {subT.shape[0]} columns. "
+        "Temperatures in deg C or fill values in the forcing, the coupling fields or the restart file?",
+        bad,
+        grid,
+        column_details,
+    )
 
 
 def assert_heat_conduction_inputs(OUT, grid) -> None:
@@ -104,8 +98,8 @@ def assert_heat_conduction_inputs(OUT, grid) -> None:
 def describe_dt_stab_failure(dt_stab: NDArray[np.float64], OUT, grid) -> str:
     """Explain the columns where dt_stab is not > 0, using the layers 1..nl-1 that enter it."""
     bad = np.flatnonzero(~(dt_stab > 0))
-    lines = [f"dt_stab <= 0 or NaN in {bad.size} of {dt_stab.size} columns."]
-    for i in bad[:_MAX_REPORTED_COLUMNS]:
+
+    def column_details(i):
         subT = OUT["subT"][i, 1:]
         subD = OUT["subD"][i, 1:]
         subZ = OUT["subZ"][i, 1:]
@@ -121,22 +115,9 @@ def describe_dt_stab_failure(dt_stab: NDArray[np.float64], OUT, grid) -> str:
                 f"no layer out of range: subT in [{subT.min():.6g}, {subT.max():.6g}], "
                 f"subD in [{subD.min():.6g}, {subD.max():.6g}], subZ in [{subZ.min():.6g}, {subZ.max():.6g}]"
             )
-        lines.append(
-            f"  {_column_label(grid, i)}: dt_stab={dt_stab[i]:.6g}, Tsurf={OUT['Tsurf'][i]:.6g}; " + "; ".join(causes)
-        )
-    if bad.size > _MAX_REPORTED_COLUMNS:
-        lines.append(f"  ... and {bad.size - _MAX_REPORTED_COLUMNS} more columns")
-    return "\n".join(lines)
+        return f"dt_stab={dt_stab[i]:.6g}, Tsurf={OUT['Tsurf'][i]:.6g}; " + "; ".join(causes)
 
-
-def _report_columns(header: str, bad: NDArray[np.intp], grid, describe_column) -> str:
-    """header, then one line per bad column (at most _MAX_REPORTED_COLUMNS) from describe_column(i)."""
-    lines = [header]
-    for i in bad[:_MAX_REPORTED_COLUMNS]:
-        lines.append(f"  {_column_label(grid, i)}: {describe_column(i)}")
-    if bad.size > _MAX_REPORTED_COLUMNS:
-        lines.append(f"  ... and {bad.size - _MAX_REPORTED_COLUMNS} more columns")
-    return "\n".join(lines)
+    return report_columns(f"dt_stab <= 0 or NaN in {bad.size} of {dt_stab.size} columns.", bad, grid, column_details)
 
 
 def _too_many_heat_substeps(dt_stab: NDArray[np.float64], dt: float) -> NDArray[np.bool_]:
@@ -147,7 +128,7 @@ def _too_many_heat_substeps(dt_stab: NDArray[np.float64], dt: float) -> NDArray[
 def _describe_too_many_heat_substeps(dt_stab: NDArray[np.float64], dt: float, OUT, grid) -> str:
     bad = np.flatnonzero(_too_many_heat_substeps(dt_stab, dt))
 
-    def describe(i):
+    def column_details(i):
         subZ = OUT["subZ"][i, 1:]
         subD = OUT["subD"][i, 1:]
         thinnest = int(np.argmin(subZ))
@@ -158,12 +139,12 @@ def _describe_too_many_heat_substeps(dt_stab: NDArray[np.float64], dt: float, OU
             f"lightest layer {lightest + 1}: subD={subD[lightest]:.6g} kg m-3"
         )
 
-    return _report_columns(
+    return report_columns(
         f"Heat conduction needs more than {MAX_HEAT_SUBSTEPS} sub-steps in {bad.size} of {dt_stab.size} columns. "
         "A layer of near-zero thickness or density?",
         bad,
         grid,
-        describe,
+        column_details,
     )
 
 
@@ -185,7 +166,7 @@ def warn_small_dt_stab(dt_stab: NDArray[np.float64], dt: float, dayseconds: floa
     logger.warning(
         f"Heat conduction stability time step below {WARN_DT_STAB_SECONDS:g} s in {int(small.sum())} of "
         f"{dt_stab.size} columns, so the solve needs many sub-steps and runs slowly. Smallest in "
-        f"{_column_label(grid, i)}: dt_stab={dt_stab[i] * dayseconds:.3g} s ({dt / dt_stab[i]:.3g} sub-steps); "
+        f"{column_label(grid, i)}: dt_stab={dt_stab[i] * dayseconds:.3g} s ({dt / dt_stab[i]:.3g} sub-steps); "
         f"thinnest layer {thinnest + 1}: subZ={subZ[thinnest]:.6g} m; "
         f"lightest layer {lightest + 1}: subD={subD[lightest]:.6g} kg m-3. "
         f"More than {MAX_HEAT_SUBSTEPS} sub-steps stop the run."
@@ -194,7 +175,7 @@ def warn_small_dt_stab(dt_stab: NDArray[np.float64], dt: float, dayseconds: floa
 
 def _describe_implausible_fresh_snow_density(OUT, IN, grid) -> str:
     bad = np.flatnonzero(~(OUT["Dfreshsnow"] >= MIN_PLAUSIBLE_FRESH_SNOW_DENSITY))
-    return _report_columns(
+    return report_columns(
         f"Fresh snow density < {MIN_PLAUSIBLE_FRESH_SNOW_DENSITY:g} kg m-3 or NaN in {bad.size} of "
         f"{OUT['Dfreshsnow'].size} columns. Implausible air temperature or wind speed in the forcing or the coupling "
         "fields?",
@@ -217,7 +198,7 @@ def _too_many_snowfall_passes(shift_tot: NDArray[np.float64], max_subZ: float) -
 
 def _describe_too_many_snowfall_passes(shift_tot: NDArray[np.float64], max_subZ: float, OUT, IN, grid) -> str:
     bad = np.flatnonzero(_too_many_snowfall_passes(shift_tot, max_subZ))
-    return _report_columns(
+    return report_columns(
         f"Fresh snow is thicker than {MAX_SHIFT_PASSES} top layers of {max_subZ:g} m, or NaN, in {bad.size} of "
         f"{shift_tot.size} columns. Implausible snowfall, deposition or fresh snow density?",
         bad,
@@ -237,7 +218,7 @@ def assert_snowfall_passes(shift_tot: NDArray[np.float64], max_subZ: float, OUT,
 
 def describe_column_melted_away(mass_removed: NDArray[np.float64], mass_layer: NDArray[np.float64], OUT, grid) -> str:
     bad = np.flatnonzero(mass_removed > 0)
-    return _report_columns(
+    return report_columns(
         f"Melt and sublimation remove more mass than the whole column holds in {bad.size} of {mass_removed.size} "
         "columns. Implausible melt or sublimation?",
         bad,
@@ -251,7 +232,7 @@ def describe_column_melted_away(mass_removed: NDArray[np.float64], mass_layer: N
 
 def describe_too_many_melt_passes(shift_tot: NDArray[np.float64], OUT, grid) -> str:
     bad = np.flatnonzero(shift_tot < 0)
-    return _report_columns(
+    return report_columns(
         f"Melt removal did not finish within {MAX_SHIFT_PASSES} grid-shift passes in {bad.size} of {shift_tot.size} "
         "columns. A layer 1 of near-zero thickness?",
         bad,
