@@ -143,6 +143,25 @@ class TestInitFromRestartFile(unittest.TestCase):
             init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
 
 
+class TestInitialLayers(unittest.TestCase):
+    """The layers INIT sets up without a restart file."""
+
+    def test_every_column_gets_the_same_layers_whatever_its_mask(self):
+        """The glacier mask can change during a coupled run, so the layers must not depend on it."""
+        column = ColumnDiscretizationConfig(nl=8, max_subZ=0.1, split=(3, 5))
+        grid = {"mask": np.array([True, False, True, False, False])}
+
+        OUT, _, _ = init_initial_conditions(
+            INIT.init_constants(), grid, io={}, time={"ts": 0.0}, column=column, init_with_restart_file=False
+        )
+
+        # Thickness doubles one layer above each split index.
+        expected = [0.1, 0.1, 0.2, 0.2, 0.4, 0.4, 0.4, 0.4]
+        for i in range(len(grid["mask"])):
+            with self.subTest(column=i, mask=grid["mask"][i]):
+                np.testing.assert_allclose(OUT["subZ"][i], expected, rtol=1e-12)
+
+
 class TestRestartFileShapeValidation(unittest.TestCase):
     """
     A restart file must match the configured column discretization.

@@ -648,15 +648,15 @@ def init_initial_conditions(
         OUT["alb_snow"] = np.full((gpsum,), C["alb_fresh"])  # Snow albedo
         OUT["snowmass"] = np.zeros((gpsum,))  # Snow mass (m water equivalent)
 
+        # Every column gets the same layers, whatever its glacier mask.
         if column.doubledepth:  # Sets layer thicknesses when 'double depth' is active
-            mask_indices = np.where(grid["mask"])
             split = column.split - 1
             for n, split_start in enumerate(split[:-1]):
                 depth_value = (2.0 ** (n + 1)) * column.max_subZ
-                OUT["subZ"][mask_indices[0], split_start : split[n + 1]] = depth_value
+                OUT["subZ"][:, split_start : split[n + 1]] = depth_value
 
             final_depth_value = (2.0 ** len(split)) * column.max_subZ
-            OUT["subZ"][mask_indices[0], split[-1] :] = final_depth_value
+            OUT["subZ"][:, split[-1] :] = final_depth_value
 
     ######################################################
     # Declare non-initialized variables in `OUT`
