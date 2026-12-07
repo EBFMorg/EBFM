@@ -266,7 +266,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             logger.debug("... for grid type ELMERXIOS.")
             mesh.z_cells, h_cells = read_dem_xios(config.dem_file, mesh)
             grid["z"] = mesh.z_cells
-            grid["mask"] = (h_cells > MIN_ICE_THICKNESS_GLACIER).astype(int)
+            grid["mask"] = (h_cells >= MIN_ICE_THICKNESS_GLACIER).astype(int)
 
         if "mask" not in grid:
             grid["mask"] = np.ones_like(grid["x"])  # treats every grid cell as glacier

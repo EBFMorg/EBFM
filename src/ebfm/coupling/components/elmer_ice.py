@@ -158,10 +158,10 @@ class ElmerIce(Component):
         """
         Update the glacier mask from the ice thickness Elmer/Ice reports back.
 
-        A column is glacier (mask = 1) where the ice is thicker than MIN_ICE_THICKNESS_GLACIER. This is bookkeeping
-        only: the mask is currently read by the snow model's layer merging/splitting and by the ice fraction sent to
-        ICON-Land, but it does not stop the firn model on columns that become inactive. The array length never
-        changes, only the 0/1 values flip.
+        A column is glacier (mask = 1) where the ice is at least MIN_ICE_THICKNESS_GLACIER thick. This is
+        bookkeeping only: the mask is currently read by the snow model's layer merging/splitting and by the ice
+        fraction sent to ICON-Land, but it does not stop the firn model on columns that become inactive. The array
+        length never changes, only the 0/1 values flip.
 
         @param[in,out] grid grid whose mask is updated in place
         @param[in] ice_thickness ice thickness received from Elmer/Ice, one value per column
@@ -179,7 +179,7 @@ class ElmerIce(Component):
             "Check the coupling configuration or the ice thickness Elmer/Ice sends."
         )
 
-        grid["mask"] = (ice_thickness > MIN_ICE_THICKNESS_GLACIER).astype(int)
+        grid["mask"] = (ice_thickness >= MIN_ICE_THICKNESS_GLACIER).astype(int)
 
     def _map_per_timestep_to_per_year(self, x_per_timestep: np.ndarray) -> np.ndarray:
         """

@@ -7,7 +7,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from ebfm.core.config import TimeConfig, CouplingConfig, FieldValidationLevel
-from ebfm.core.constants import WATER_DENSITY
+from ebfm.core.constants import MIN_ICE_THICKNESS_GLACIER, WATER_DENSITY
 
 from ebfm.coupling.components import Component, ElmerIce, ExchangeKeySet
 from ebfm.coupling.components.icon_land import partition_evapotrans
@@ -580,6 +580,11 @@ class TestElmerIceMaskUpdate(ElmerIceGridTestCase):
         self.elmer_ice.update_mask(self.grid, np.array([2.0, 0.5, 10.0]))
 
         np.testing.assert_array_equal(self.grid["mask"], [1, 0, 1])
+
+    def test_threshold_thickness_is_glacier(self):
+        self.elmer_ice.update_mask(self.grid, np.full(self.GPSUM, MIN_ICE_THICKNESS_GLACIER))
+
+        np.testing.assert_array_equal(self.grid["mask"], np.ones(self.GPSUM, dtype=int))
 
     def test_all_thin_cells_become_inactive(self):
         self.elmer_ice.update_mask(self.grid, np.zeros(self.GPSUM))
