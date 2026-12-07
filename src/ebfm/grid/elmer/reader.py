@@ -102,24 +102,25 @@ def read_elmer_mesh(
     )
 
 
-def _vertex_values(raw: NDArray, name: str, dem_file: Path) -> NDArray:
-    """Values of a DEM variable per vertex.
+def _checked_values(raw: NDArray, name: str, dem_file: Path, location: str) -> NDArray:
+    """Values of a DEM variable, one per vertex or sampled point.
 
     Args:
-        raw (NDArray): the variable as netCDF4 returns it, a masked array where the file has missing values
+        raw (NDArray): the values as netCDF4 returns them, a masked array where the file has missing values
         name (str): name of the variable, for the error message
         dem_file (Path): DEM file the variable was read from, for the error message
+        location (str): what one value belongs to, e.g. "vertex", for the error message
     Returns:
         NDArray: the values as a plain array
     Raises:
-        ValueError: if a vertex value is missing or not finite
+        ValueError: if a value is missing or not finite
     """
     values = np.ma.getdata(raw)
     invalid = np.ma.getmaskarray(raw) | ~np.isfinite(values)
     if invalid.any():
         raise ValueError(
             f"`{name}` in DEM file {dem_file} is missing or not finite at {int(invalid.sum())} of {invalid.size} "
-            f"vertices, e.g. at vertex index {np.flatnonzero(invalid)[:5].tolist()}."
+            f"values, e.g. at {location} index {np.flatnonzero(invalid)[:5].tolist()}."
         )
     return values
 
@@ -147,8 +148,8 @@ def read_dem_xios(dem_file: Path, mesh: TriangleMesh):
         raw_zs = np.squeeze(nc["zs"][:])
         raw_h = np.squeeze(nc["h"][:])
 
-    zs_vertices = _vertex_values(raw_zs, "zs", dem_file)
-    h_vertices = _vertex_values(raw_h, "h", dem_file)
+    zs_vertices = _checked_values(raw_zs, "zs", dem_file, "vertex")
+    h_vertices = _checked_values(raw_h, "h", dem_file, "vertex")
 
     assert len(zs_vertices) == len(mesh.x_vertices), (
         f"Surface mesh ({len(zs_vertices)} vertices) and Elmer mesh "
@@ -185,6 +186,8 @@ def read_dem(dem_file: Path, xs: NDArray[np.float64], ys: NDArray[np.float64]):
         ys (NDArray[np.float64]): y-coordinates to sample.
     Returns:
         NDArray[np.float64]: A 1D array of sampled heights at the given x and y coordinates.
+    Raises:
+        ValueError: if a sampled height is missing or not finite. Missing values elsewhere in the DEM are accepted.
     """
     assert dem_file.is_file(), f"DEM file {dem_file} does not exist."
 
@@ -303,10 +306,9 @@ def read_dem(dem_file: Path, xs: NDArray[np.float64], ys: NDArray[np.float64]):
             logger.warning(f"Maximum spacing-normalized mismatch: {np.max(mismatch_y)} in y.")
             print_axis_diagnostics("y", y_axis, ys, idx_y, mismatch_y, y_spacing)
 
-        surf = np.asarray(nc["surface"][:])
-        result = surf[idx_y, idx_x]
+        sampled = nc["surface"][:][idx_y, idx_x]
 
-    return result
+    return _checked_values(sampled, "surface", dem_file, "point")
 
 
 def read_matlab(
