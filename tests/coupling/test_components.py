@@ -7,7 +7,7 @@ from collections.abc import Mapping
 import numpy as np
 
 from ebfm.core.config import TimeConfig, CouplingConfig, FieldValidationLevel
-from ebfm.core.constants import WATER_DENSITY
+from ebfm.core.constants import MIN_ICE_THICKNESS_GLACIER, WATER_DENSITY
 
 from ebfm.coupling.components import Component, ElmerIce, ExchangeKeySet
 from ebfm.coupling.components.icon_land import partition_evapotrans
@@ -380,9 +380,11 @@ class TestElmerIceComponent(unittest.TestCase):
         "runoff_to_elmer": np.array([0.5]),
     }
 
-    def _create_coupler(self) -> tuple[RecordingFakeCoupler, FakeFieldConfig]:
+    def _create_coupler(self, ice_thickness: float = 3.0) -> tuple[RecordingFakeCoupler, FakeFieldConfig]:
         """
-        Create a coupler that provides a fake surface elevation for Elmer/Ice.
+        Create a coupler that provides a fake surface elevation and ice thickness for Elmer/Ice.
+
+        @param[in] ice_thickness fake ice thickness (m) the coupler returns for every column
         """
         # fake_fields will be set later.
         coupler = RecordingFakeCoupler(self.coupling_config, fake_fields={})
@@ -392,6 +394,9 @@ class TestElmerIceComponent(unittest.TestCase):
             surface_elevation_fake_field := FakeFieldConfig(
                 coupled_component=elmer_ice, name="surface_elevation", value=1234.0
             )
+        )
+        coupler._register_fake_values(
+            FakeFieldConfig(coupled_component=elmer_ice, name="ice_thickness", value=ice_thickness)
         )
 
         coupler.setup(grid=self.grid_dict, time=self.time_config)
@@ -407,11 +412,23 @@ class TestElmerIceComponent(unittest.TestCase):
 
         data_from_elmer = elmer_ice.exchange(self.data_to_elmer)
 
-        self.assertEqual(list(data_from_elmer), ["surface_elevation"])
+        self.assertEqual(sorted(data_from_elmer), ["ice_thickness", "surface_elevation"])
         expected_surface_elevation = np.full(self.grid_dict["x"].shape, surface_elevation_fake_field.value)
         self.assertTrue(np.array_equal(data_from_elmer["surface_elevation"], expected_surface_elevation))
+        np.testing.assert_array_equal(data_from_elmer["ice_thickness"], np.full(self.grid_dict["x"].shape, 3.0))
         self.assertEqual(sorted(coupler.put_fields), ["T_ice", "runoff_to_elmer", "smb_to_elmer"])
-        self.assertEqual(coupler.get_fields, ["surface_elevation"])
+        self.assertEqual(sorted(coupler.get_fields), ["ice_thickness", "surface_elevation"])
+
+    def test_implausible_ice_thickness_is_rejected(self):
+        """
+        Test that a received ice thickness outside PLAUSIBLE_ICE_THICKNESS, e.g. a fill value, stops the run.
+        """
+        coupler, _ = self._create_coupler(ice_thickness=-9999.0)
+        elmer_ice = coupler.get_component("elmer_ice")
+
+        with self.assertRaises(RuntimeError) as context:
+            elmer_ice.exchange(self.data_to_elmer)
+        self.assertIn("field 'ice_thickness' from component 'elmer_ice'", str(context.exception))
 
     def test_split_exchange_is_rejected(self):
         """
@@ -423,7 +440,10 @@ class TestElmerIceComponent(unittest.TestCase):
         # Sending without receiving.
         with self.assertRaises(ValueError) as context:
             elmer_ice.exchange(self.data_to_elmer, target_keys={})
-        self.assertIn("missing target keys: {'surface_elevation'}", str(context.exception))
+        message = str(context.exception)
+        self.assertIn("missing target keys", message)
+        self.assertIn("'ice_thickness'", message)
+        self.assertIn("'surface_elevation'", message)
 
         # Receiving without sending.
         with self.assertRaises(ValueError) as context:
@@ -559,6 +579,42 @@ class TestElmerIceSurfaceElevationUpdate(ElmerIceGridTestCase):
         with self.assertRaises(AssertionError) as context:
             self.elmer_ice.update_surface_elevation(self.grid, surface_elevation)
         self.assertIn("one value per column", str(context.exception))
+
+
+class TestElmerIceMaskUpdate(ElmerIceGridTestCase):
+    """
+    ElmerIce.update_mask flips the glacier mask where the ice thickness crosses the glacier threshold; the array
+    length never changes, only the 0/1 values.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.grid["mask"] = np.array([1, 1, 0])
+
+    def test_mask_follows_ice_thickness(self):
+        self.elmer_ice.update_mask(self.grid, np.array([2.0, 0.5, 10.0]))
+
+        np.testing.assert_array_equal(self.grid["mask"], [1, 0, 1])
+
+    def test_threshold_thickness_is_glacier(self):
+        self.elmer_ice.update_mask(self.grid, np.full(self.GPSUM, MIN_ICE_THICKNESS_GLACIER))
+
+        np.testing.assert_array_equal(self.grid["mask"], np.ones(self.GPSUM, dtype=int))
+
+    def test_all_thin_cells_become_inactive(self):
+        self.elmer_ice.update_mask(self.grid, np.zeros(self.GPSUM))
+
+        np.testing.assert_array_equal(self.grid["mask"], np.zeros(self.GPSUM, dtype=int))
+
+    def test_single_element_thickness_is_rejected(self):
+        with self.assertRaises(AssertionError) as context:
+            self.elmer_ice.update_mask(self.grid, np.array([2.0]))
+        self.assertIn("one value per column", str(context.exception))
+
+    def test_nan_thickness_is_rejected(self):
+        with self.assertRaises(AssertionError) as context:
+            self.elmer_ice.update_mask(self.grid, np.array([2.0, np.nan, 10.0]))
+        self.assertIn("NaN", str(context.exception))
 
 
 class SurfaceEnergyBalanceComponent(Component):

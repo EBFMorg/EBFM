@@ -13,8 +13,8 @@ from .base import Component, ExchangeKeySet
 
 from ebfm.coupling.fields import FieldSet, Field, ExchangeType, Timestep
 from ebfm.core.config import ComponentId
-from ebfm.core.constants import DAYS_PER_YEAR
-from ebfm.core.grid import GridDict
+from ebfm.core.constants import DAYS_PER_YEAR, PLAUSIBLE_ICE_THICKNESS
+from ebfm.core.grid import GridDict, glacier_mask
 from ebfm.core import logging
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ class ElmerIce(Component):
             source_keys={"T_ice", "smb_to_elmer", "runoff_to_elmer"},
             target_keys={
                 "surface_elevation",
+                "ice_thickness",
                 # Enable together with their field definitions and their gets in _exchange below.
                 # "dhdx",
                 # "dhdy",
@@ -79,6 +80,14 @@ class ElmerIce(Component):
                     timestep=timestep,
                     metadata="Surface elevation (in m)",
                     exchange_type=ExchangeType.TARGET,
+                ),
+                Field(
+                    name="ice_thickness",
+                    coupled_component=self,
+                    timestep=timestep,
+                    metadata="Ice thickness (in m)",
+                    exchange_type=ExchangeType.TARGET,
+                    valid_range=PLAUSIBLE_ICE_THICKNESS,
                 ),
                 # Field(
                 #     name="dhdx",
@@ -146,6 +155,35 @@ class ElmerIce(Component):
 
         grid["z"] = surface_elevation
 
+    def update_mask(self, grid: GridDict, ice_thickness: np.ndarray):
+        """
+        Update the glacier mask from the ice thickness Elmer/Ice reports back.
+
+        A column is glacier (mask = 1) where the ice is at least MIN_ICE_THICKNESS_GLACIER thick. The mask
+        controls the ice fraction sent to ICON-Land and whether layer merging/splitting runs on a column. When a
+        column changes state, its existing layers are not adapted: a new glacier column starts from the uniform
+        layers set up for non-glacier columns, and a column that becomes inactive keeps its double-depth layers
+        without merging/splitting. Inactive columns still run the firn model. The array length never changes, only
+        the 0/1 values flip.
+
+        @param[in,out] grid grid whose mask is updated in place
+        @param[in] ice_thickness ice thickness received from Elmer/Ice, one value per column
+
+        @raises AssertionError if the received thickness does not cover the grid or contains NaN
+        """
+        assert ice_thickness.shape == grid["mask"].shape, (
+            f"Component '{self.name}' reported an ice thickness of shape {ice_thickness.shape}, "
+            f"expected one value per column, i.e. shape {grid['mask'].shape}."
+        )
+
+        nan = np.isnan(ice_thickness)
+        assert not nan.any(), (
+            f"Component '{self.name}' reported NaN for ice_thickness at columns {np.flatnonzero(nan)}. "
+            "Check the coupling configuration or the ice thickness Elmer/Ice sends."
+        )
+
+        grid["mask"] = glacier_mask(ice_thickness)
+
     def _map_per_timestep_to_per_year(self, x_per_timestep: np.ndarray) -> np.ndarray:
         """
         Convert a rate per EBFM time step to a rate per year, which Elmer/Ice expects.
@@ -182,6 +220,11 @@ class ElmerIce(Component):
         surface_elevation = self._get_if_coupled("surface_elevation", fallback_values=fallback_values)
         if surface_elevation is not None:
             received_data["surface_elevation"] = surface_elevation
+
+        # Get ice thickness to update the glacier mask dynamically.
+        ice_thickness = self._get_if_coupled("ice_thickness", fallback_values=fallback_values)
+        if ice_thickness is not None:
+            received_data["ice_thickness"] = ice_thickness
 
         # The gradient fields have no field definition yet, so these two gets do nothing. Enabling their field
         # definitions also requires uncommenting them in the accepted key set above, because the target keys a

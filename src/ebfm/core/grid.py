@@ -24,6 +24,9 @@ from enum import Enum
 from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
+
+from .constants import MIN_ICE_THICKNESS_GLACIER
 
 
 class GridInputType(Enum):
@@ -57,6 +60,19 @@ def number_of_columns(grid: GridDict) -> int:
         int: Number of columns (gpsum)
     """
     return len(grid["mask"])
+
+
+def glacier_mask(ice_thickness: NDArray[np.floating]) -> NDArray[np.int_]:
+    """
+    Glacier mask from the ice thickness of each column.
+
+    Parameters:
+        ice_thickness (NDArray): ice thickness per column (m)
+
+    Returns:
+        NDArray: 1 where the ice is at least MIN_ICE_THICKNESS_GLACIER thick, 0 elsewhere
+    """
+    return (ice_thickness >= MIN_ICE_THICKNESS_GLACIER).astype(int)
 
 
 # Fields carrying exactly one entry per snow/firn column. Their common length is `gpsum`.

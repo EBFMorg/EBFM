@@ -16,7 +16,15 @@ from ebfm.grid.elmer.mesh import Mesh
 from ebfm.grid.structured.matlab import read_MATLAB_fields
 from ebfm.grid.structured.netcdf import read_NETCDF_grid
 from .config import TimeConfig, GridConfig, ColumnDiscretizationConfig, OutputConfig, iso8601
-from .grid import GridInputType, GridDict, ShadingMethod, domain_mean, number_of_columns, validate_grid
+from .grid import (
+    GridInputType,
+    GridDict,
+    ShadingMethod,
+    domain_mean,
+    glacier_mask,
+    number_of_columns,
+    validate_grid,
+)
 from .restart import validate_all_variables_present, validate_variable_shape
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
@@ -259,8 +267,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             logger.debug("... for grid type ELMERXIOS.")
             mesh.z_cells, h_cells = read_dem_xios(config.dem_file, mesh)
             grid["z"] = mesh.z_cells
-            min_thickness_glacier = 1.0  # minimum ice thickness to consider grid cell as glacier (m)
-            grid["mask"] = (h_cells > min_thickness_glacier).astype(int)
+            grid["mask"] = glacier_mask(h_cells)
 
         if "mask" not in grid:
             grid["mask"] = np.ones_like(grid["x"])  # treats every grid cell as glacier

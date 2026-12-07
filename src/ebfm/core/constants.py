@@ -11,9 +11,13 @@ WATER_DENSITY = 1000.0  # Density of water (kg m-3), used to convert mass fluxes
 MELTING_POINT = 273.15  # Melting temperature of ice (K)
 LATENT_HEAT_OF_FUSION = 0.33e6  # Latent heat of melting/fusion (J kg-1)
 
+# Ice thinner than this is not treated as glacier, see `ebfm.core.grid.glacier_mask`.
+MIN_ICE_THICKNESS_GLACIER = 1.0  # Minimum ice thickness to consider a grid cell as glacier (m)
+
 # Plausibility bounds: model states outside them stop the run as corrupted input.
 MIN_PLAUSIBLE_SUBSURFACE_TEMPERATURE = 200.0  # Lower bound of subsurface layer temperatures (K)
 MIN_PLAUSIBLE_FRESH_SNOW_DENSITY = 3.0  # Lower bound of the fresh snow density (kg m-3)
 
 # Plausible ranges (min, max) of fields received from coupled models, in the units of the field definition.
 PLAUSIBLE_SURFACE_TEMPERATURE = (150.0, 350.0)  # Surface temperature (K)
+PLAUSIBLE_ICE_THICKNESS = (0.0, 10000.0)  # Ice thickness (m)

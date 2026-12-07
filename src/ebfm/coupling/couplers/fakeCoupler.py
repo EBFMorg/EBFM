@@ -9,6 +9,7 @@ import numpy as np
 
 from ebfm.core import logging
 from ebfm.core.config import CouplingConfig
+from ebfm.core.constants import MIN_ICE_THICKNESS_GLACIER
 
 from .base import Coupler, CouplerExitCode, GridDict
 from ebfm.coupling.fields import FieldSet, GenericExchangeType
@@ -45,6 +46,8 @@ class FakeFieldConfig:
 # ---------------------------------------------------------------------------
 _DEFAULT_FAKE_FIELDS: tuple[FakeFieldConfig, ...] = (
     # Elmer/Ice -> EBFM
+    # ice thickness [m], keeps every column glacier
+    FakeFieldConfig(ElmerIce(coupler=None), "ice_thickness", MIN_ICE_THICKNESS_GLACIER),
     # surface elevation [m]
     FakeFieldConfig(ElmerIce(coupler=None), "surface_elevation", 1000.0),
     # ICON atmosphere -> EBFM
