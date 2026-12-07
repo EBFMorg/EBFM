@@ -21,3 +21,4 @@ MIN_PLAUSIBLE_FRESH_SNOW_DENSITY = 3.0  # Lower bound of the fresh snow density 
 
 # Plausible ranges (min, max) of fields received from coupled models, in the units of the field definition.
 PLAUSIBLE_SURFACE_TEMPERATURE = (150.0, 350.0)  # Surface temperature (K)
+PLAUSIBLE_ICE_THICKNESS = (0.0, 10000.0)  # Ice thickness (m)

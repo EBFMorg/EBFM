@@ -380,9 +380,11 @@ class TestElmerIceComponent(unittest.TestCase):
         "runoff_to_elmer": np.array([0.5]),
     }
 
-    def _create_coupler(self) -> tuple[RecordingFakeCoupler, FakeFieldConfig]:
+    def _create_coupler(self, ice_thickness: float = 3.0) -> tuple[RecordingFakeCoupler, FakeFieldConfig]:
         """
         Create a coupler that provides a fake surface elevation and ice thickness for Elmer/Ice.
+
+        @param[in] ice_thickness fake ice thickness (m) the coupler returns for every column
         """
         # fake_fields will be set later.
         coupler = RecordingFakeCoupler(self.coupling_config, fake_fields={})
@@ -393,7 +395,9 @@ class TestElmerIceComponent(unittest.TestCase):
                 coupled_component=elmer_ice, name="surface_elevation", value=1234.0
             )
         )
-        coupler._register_fake_values(FakeFieldConfig(coupled_component=elmer_ice, name="ice_thickness", value=3.0))
+        coupler._register_fake_values(
+            FakeFieldConfig(coupled_component=elmer_ice, name="ice_thickness", value=ice_thickness)
+        )
 
         coupler.setup(grid=self.grid_dict, time=self.time_config)
 
@@ -414,6 +418,17 @@ class TestElmerIceComponent(unittest.TestCase):
         np.testing.assert_array_equal(data_from_elmer["ice_thickness"], np.full(self.grid_dict["x"].shape, 3.0))
         self.assertEqual(sorted(coupler.put_fields), ["T_ice", "runoff_to_elmer", "smb_to_elmer"])
         self.assertEqual(sorted(coupler.get_fields), ["ice_thickness", "surface_elevation"])
+
+    def test_implausible_ice_thickness_is_rejected(self):
+        """
+        Test that a received ice thickness outside PLAUSIBLE_ICE_THICKNESS, e.g. a fill value, stops the run.
+        """
+        coupler, _ = self._create_coupler(ice_thickness=-9999.0)
+        elmer_ice = coupler.get_component("elmer_ice")
+
+        with self.assertRaises(RuntimeError) as context:
+            elmer_ice.exchange(self.data_to_elmer)
+        self.assertIn("field 'ice_thickness' from component 'elmer_ice'", str(context.exception))
 
     def test_split_exchange_is_rejected(self):
         """

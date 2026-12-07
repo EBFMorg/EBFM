@@ -13,7 +13,7 @@ from .base import Component, ExchangeKeySet
 
 from ebfm.coupling.fields import FieldSet, Field, ExchangeType, Timestep
 from ebfm.core.config import ComponentId
-from ebfm.core.constants import DAYS_PER_YEAR, MIN_ICE_THICKNESS_GLACIER
+from ebfm.core.constants import DAYS_PER_YEAR, MIN_ICE_THICKNESS_GLACIER, PLAUSIBLE_ICE_THICKNESS
 from ebfm.core.grid import GridDict
 from ebfm.core import logging
 
@@ -87,6 +87,7 @@ class ElmerIce(Component):
                     timestep=timestep,
                     metadata="Ice thickness (in m)",
                     exchange_type=ExchangeType.TARGET,
+                    valid_range=PLAUSIBLE_ICE_THICKNESS,
                 ),
                 # Field(
                 #     name="dhdx",
