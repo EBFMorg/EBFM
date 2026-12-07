@@ -388,20 +388,26 @@ def _main_impl():
             logger.debug("Done.")
             logger.debug(f"Received the following data from Elmer/Ice: {data_from_elmer}")
 
+            # Update the surface elevation from Elmer/Ice surface elevation.
+            if "surface_elevation" not in data_from_elmer:
+                logger.debug("[ElmerIce] No surface_elevation received.")
             IN["surface_elevation"] = data_from_elmer["surface_elevation"]
             elmer_ice.update_surface_elevation(grid, IN["surface_elevation"])
+            logger.debug(
+                f"[ElmerIce] surface_elevation: min={IN['surface_elevation'].min():.1f} "
+                f"max={IN['surface_elevation'].max():.1f}"
+            )
 
             # Update the glacier mask from Elmer/Ice ice thickness.
-            if "ice_thickness" in data_from_elmer:
-                ice_thickness = data_from_elmer["ice_thickness"]
-                elmer_ice.update_mask(grid, ice_thickness)
-                logger.info(
-                    f"[ElmerIce] ice_thickness: min={ice_thickness.min():.1f} "
-                    f"max={ice_thickness.max():.1f}  ->  mask: "
-                    f"active={grid['mask'].sum()}/{len(grid['mask'])}"
-                )
-            else:
-                logger.info("[ElmerIce] No ice_thickness received; the glacier mask is unchanged.")
+            if "ice_thickness" not in data_from_elmer:
+                logger.debug("[ElmerIce] No ice_thickness received.")
+            ice_thickness = data_from_elmer["ice_thickness"]
+            elmer_ice.update_mask(grid, ice_thickness)
+            logger.debug(
+                f"[ElmerIce] ice_thickness: min={ice_thickness.min():.1f} "
+                f"max={ice_thickness.max():.1f}  ->  mask: "
+                f"active={grid['mask'].sum()}/{len(grid['mask'])}"
+            )
 
             # TODO add gradient field later
             # IN['dhdx'] = data_from_elmer('dhdx')
