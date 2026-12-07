@@ -63,7 +63,7 @@ def number_of_columns(grid: GridDict) -> int:
     return len(grid["mask"])
 
 
-def glacier_mask(ice_thickness: NDArray[np.floating]) -> NDArray[np.int_]:
+def glacier_mask(ice_thickness: NDArray[np.floating]) -> NDArray[np.bool_]:
     """
     Glacier mask from the ice thickness of each column.
 
@@ -71,9 +71,9 @@ def glacier_mask(ice_thickness: NDArray[np.floating]) -> NDArray[np.int_]:
         ice_thickness (NDArray): ice thickness per column (m)
 
     Returns:
-        NDArray: 1 where the ice is at least MIN_ICE_THICKNESS_GLACIER thick, 0 elsewhere
+        NDArray: True where the ice is at least MIN_ICE_THICKNESS_GLACIER thick, False elsewhere
     """
-    return (ice_thickness >= MIN_ICE_THICKNESS_GLACIER).astype(int)
+    return ice_thickness >= MIN_ICE_THICKNESS_GLACIER
 
 
 # Fields carrying exactly one entry per snow/firn column. Their common length is `gpsum`.
@@ -111,10 +111,9 @@ def validate_grid(grid: GridDict) -> None:
     gpsum = number_of_columns(grid)
     assert gpsum > 0, "Grid must have at least one column."
 
-    assert np.issubdtype(mask.dtype, np.integer), f"Grid mask must be integer, got dtype {mask.dtype}."
-    assert np.isin(mask, (0, 1)).all(), f"Grid mask must contain only 0 and 1, got values {np.unique(mask)}."
+    assert mask.dtype == bool, f"Grid mask must be boolean (True = glacier), got dtype {mask.dtype}."
 
-    number_of_glacier_cells = int(np.sum(mask == 1))
+    number_of_glacier_cells = int(mask.sum())
     assert (
         number_of_glacier_cells <= gpsum
     ), f"Number of glacier cells ({number_of_glacier_cells}) exceeds the number of columns ({gpsum})."

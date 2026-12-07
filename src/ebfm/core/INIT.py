@@ -270,7 +270,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             grid["mask"] = glacier_mask(h_cells)
 
         if "mask" not in grid:
-            grid["mask"] = np.ones_like(grid["x"], dtype=int)  # treats every grid cell as glacier
+            grid["mask"] = np.ones_like(grid["x"], dtype=bool)  # treats every grid cell as glacier
 
         grid["slope_x"] = np.zeros_like(grid["x"])  # test values!
         grid["slope_y"] = np.zeros_like(grid["x"])  # test values!
@@ -295,7 +295,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         grid["slope_x"], grid["slope_y"] = mesh.vertex_surface_gradient()
         grid["slope_beta"] = np.arctan(np.hypot(grid["slope_x"], grid["slope_y"]))
         grid["slope_gamma"] = slope_azimuth(grid["slope_x"], grid["slope_y"])
-        grid["mask"] = np.ones_like(grid["x"], dtype=int)  # treats every grid cell as glacier
+        grid["mask"] = np.ones_like(grid["x"], dtype=bool)  # treats every grid cell as glacier
         grid["mesh"] = mesh
     elif config.grid_type in (GridInputType.MATLAB, GridInputType.NETCDF):  # Read grid and elevations from a file
         # ---------------------------------------------------------------------
@@ -305,7 +305,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         if config.grid_type is GridInputType.MATLAB:
             fields = read_MATLAB_fields(config.mesh_file)
             grid["x_2D"], grid["y_2D"], grid["z_2D"] = fields["x"], fields["y"], fields["z"]
-            mask_2D = fields["mask"]
+            mask_2D = fields["mask"] == 1
 
             # Calculate latitude & longitude fields (from the original UTM coordinates)
             utm_to_latlon = Transformer.from_crs(f"EPSG:{32600 + config.utmzone}", "EPSG:4326", always_xy=True)
@@ -323,13 +323,13 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             grid["x_2D"] = input_data["x"]
             grid["y_2D"] = input_data["y"]
             grid["z_2D"] = input_data["z"]
-            mask_2D = input_data["mask"]
+            mask_2D = input_data["mask"] == 1
             grid["lon_2D"] = input_data["lon"]
             grid["lat_2D"] = input_data["lat"]
 
         # Columns as flat indices into the 2-D fields; in a run on several MPI ranks a contiguous block of them,
         # the first block on rank 0. The 2-D fields stay whole: the output writer places all columns into them.
-        ind = np.flatnonzero(mask_2D == 1)
+        ind = np.flatnonzero(mask_2D)
         if config.num_partitions > 1:
             assert 1 <= config.partition_id <= config.num_partitions, f"Invalid partition id {config.partition_id}."
             ind = np.array_split(ind, config.num_partitions)[config.partition_id - 1]
@@ -337,7 +337,7 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         grid["column_id"] = ind
 
         # Store 1-D (vectorized) grid information
-        grid["mask"] = mask_2D.flat[ind].astype(int)
+        grid["mask"] = mask_2D.flat[ind]
         grid["x"] = grid["x_2D"].flat[ind]
         grid["y"] = grid["y_2D"].flat[ind]
         grid["z"] = grid["z_2D"].flat[ind]
@@ -451,7 +451,7 @@ def _precompute_shading_matlab(grid: GridDict, mask_2D) -> None:
 
     @param[in,out] grid Grid dictionary, updated with `shading_method`, `nr_az_steps`,
                         `az_array` and `maxgridangle`.
-    @param[in] mask_2D 2-D glacier mask, 1 for glacier cells.
+    @param[in] mask_2D 2-D glacier mask, True for glacier cells.
     """
     # The walk starts from every glacier cell of the 2-D grid, not only from the columns of this rank.
     assert not grid["is_parallel_run"], "The shading look-up table cannot be computed in a run on several MPI ranks."
@@ -478,7 +478,7 @@ def _precompute_shading_matlab(grid: GridDict, mask_2D) -> None:
 
         # from every grid cell step in the direction of the azimuth until the grid end is reached
         # and detect maximum grid angle along the path
-        i0, j0 = np.where(mask_2D == 1)
+        i0, j0 = np.where(mask_2D)
         max_angle = np.full(gpsum, -np.inf, dtype=np.float64)
         count = 1
         active = np.ones(gpsum, dtype=bool)
@@ -638,7 +638,7 @@ def init_initial_conditions(
         OUT["snowmass"] = np.zeros((gpsum,))  # Snow mass (m water equivalent)
 
         if column.doubledepth:  # Sets layer thicknesses when 'double depth' is active
-            mask_indices = np.where(grid["mask"] == 1)
+            mask_indices = np.where(grid["mask"])
             split = column.split - 1
             for n, split_start in enumerate(split[:-1]):
                 depth_value = (2.0 ** (n + 1)) * column.max_subZ
