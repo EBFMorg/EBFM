@@ -13,8 +13,8 @@ from .base import Component, ExchangeKeySet
 
 from ebfm.coupling.fields import FieldSet, Field, ExchangeType, Timestep
 from ebfm.core.config import ComponentId
-from ebfm.core.constants import DAYS_PER_YEAR, MIN_ICE_THICKNESS_GLACIER, PLAUSIBLE_ICE_THICKNESS
-from ebfm.core.grid import GridDict
+from ebfm.core.constants import DAYS_PER_YEAR, PLAUSIBLE_ICE_THICKNESS
+from ebfm.core.grid import GridDict, glacier_mask
 from ebfm.core import logging
 
 logger = logging.getLogger(__name__)
@@ -182,7 +182,7 @@ class ElmerIce(Component):
             "Check the coupling configuration or the ice thickness Elmer/Ice sends."
         )
 
-        grid["mask"] = (ice_thickness >= MIN_ICE_THICKNESS_GLACIER).astype(int)
+        grid["mask"] = glacier_mask(ice_thickness)
 
     def _map_per_timestep_to_per_year(self, x_per_timestep: np.ndarray) -> np.ndarray:
         """

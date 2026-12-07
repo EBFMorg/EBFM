@@ -11,8 +11,7 @@ WATER_DENSITY = 1000.0  # Density of water (kg m-3), used to convert mass fluxes
 MELTING_POINT = 273.15  # Melting temperature of ice (K)
 LATENT_HEAT_OF_FUSION = 0.33e6  # Latent heat of melting/fusion (J kg-1)
 
-# Ice thinner than this is not treated as glacier, both when reading a DEM (INIT) and when the ice thickness is
-# received from Elmer/Ice. Shared so the two thresholds cannot drift apart.
+# Ice thinner than this is not treated as glacier, see `ebfm.core.grid.glacier_mask`.
 MIN_ICE_THICKNESS_GLACIER = 1.0  # Minimum ice thickness to consider a grid cell as glacier (m)
 
 # Plausibility bounds: model states outside them stop the run as corrupted input.
