@@ -413,13 +413,13 @@ class TestRestartFormatVersion(unittest.TestCase):
         with Dataset(self.bootfile) as ncfile:
             self.assertEqual(ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE), RESTART_FORMAT_VERSION)
 
-    def test_restart_file_without_format_version_is_loaded(self):
+    def test_restart_file_without_format_version_is_rejected(self):
+        """Such files are format 1, whose non-glacier columns hold uniform layers that merging would rebuild."""
         with Dataset(self.bootfile, "r+") as ncfile:
             ncfile.delncattr(FORMAT_VERSION_ATTRIBUTE)
 
-        OUT, _, _ = self._load()
-
-        np.testing.assert_array_equal(OUT["subZ"], np.full((GPSUM, NL), 1.0))
+        with self.assertRaisesRegex(ValueError, r"has format version 1, but this EBFM version reads and writes"):
+            self._load()
 
     def test_restart_file_of_another_format_version_is_rejected(self):
         for format_version in (RESTART_FORMAT_VERSION - 1, RESTART_FORMAT_VERSION + 1):
@@ -432,8 +432,10 @@ class TestRestartFormatVersion(unittest.TestCase):
 
 
 def copy_without_column_ids(path: Path, copy: Path) -> None:
-    """Copy a restart file without its column ids, as written before they existed."""
+    """Copy a restart file without its column ids."""
     with Dataset(path) as source, Dataset(copy, "w") as target:
+        for name in source.ncattrs():
+            target.setncattr(name, source.getncattr(name))
         for name, dimension in source.dimensions.items():
             if not name.startswith(COLUMN_ID_VARIABLE):
                 target.createDimension(name, len(dimension))
@@ -483,13 +485,12 @@ class TestRestartColumnIds(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"holds no row for 1 of the 5 columns, e.g. for column id 99"):
             self._load(self.bootfile, np.array([0, 1, 2, 3, 99]))
 
-    def test_file_without_column_ids_is_read_in_file_order(self):
+    def test_file_without_column_ids_is_rejected(self):
         bootfile = self.bootfile.with_name("without_column_ids.nc")
         copy_without_column_ids(self.bootfile, bootfile)
 
-        OUT = self._load(bootfile, np.arange(GPSUM)[::-1])
-
-        np.testing.assert_array_equal(OUT["Tsurf"], 250.0 + np.arange(GPSUM))
+        with self.assertRaisesRegex(ValueError, r"missing the required variable\(s\): column_id"):
+            self._load(bootfile, np.arange(GPSUM))
 
 
 class TestRestartFileOfTheWholeDomain(unittest.TestCase):
@@ -527,13 +528,6 @@ class TestRestartFileOfTheWholeDomain(unittest.TestCase):
                 np.testing.assert_array_equal(OUT["Tsurf"], 250.0 + rows)
                 np.testing.assert_array_equal(OUT["subT"][:, 0], 250.0 + rows)
                 self.assertEqual(OUT["subT"].shape, (len(column_ids), NL))
-
-    def test_file_without_column_ids_needs_exactly_its_columns(self):
-        bootfile = self.bootfile.with_name("without_column_ids.nc")
-        copy_without_column_ids(self.bootfile, bootfile)
-
-        with self.assertRaisesRegex(ValueError, r"'subZ' .* has shape \(5, 4\), but must have shape \(3, 4\)"):
-            self._load(bootfile, [10, 11, 12])
 
 
 class TestRestartVariableManifest(unittest.TestCase):

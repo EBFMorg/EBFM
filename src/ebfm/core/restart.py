@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 from netCDF4 import Dataset
 
-# Ids of the columns the rows of a restart file belong to (grid["column_id"]); older files lack it
+# Ids of the columns the rows of a restart file belong to (grid["column_id"])
 COLUMN_ID_VARIABLE = "column_id"
 
 # One value per snow/firn column: shape `(gpsum,)`.
@@ -41,7 +41,7 @@ RESTART_VARIABLES = PER_LAYER_VARIABLES + PER_COLUMN_VARIABLES
 # resume from a file of the previous format. Files without the attribute were written before it existed (EBFM v0.9.0
 # or earlier) and have format 1.
 FORMAT_VERSION_ATTRIBUTE = "restart_format_version"
-RESTART_FORMAT_VERSION = 1
+RESTART_FORMAT_VERSION = 2
 FORMAT_VERSION_WITHOUT_ATTRIBUTE = 1
 
 
@@ -136,9 +136,9 @@ def validate_all_variables_present(var_names, source: Path) -> None:
         source (Path): Restart file being loaded, for the error message
 
     Raises:
-        ValueError: if any manifest variable is absent
+        ValueError: if any manifest variable or the column ids are absent
     """
-    missing = [name for name in RESTART_VARIABLES if name not in set(var_names)]
+    missing = [name for name in (*RESTART_VARIABLES, COLUMN_ID_VARIABLE) if name not in set(var_names)]
     if missing:
         raise ValueError(f"Restart file {source} is missing the required variable(s): {', '.join(missing)}.")
 
@@ -148,8 +148,7 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
     Read the rows of the grid's columns from a restart file.
 
     The rows are matched to the columns by the `column_id` variable. The grid may hold only some of the columns of
-    the file. A file without `column_id`, written by EBFM v0.9.0 or earlier, holds the columns in the order of the
-    grid.
+    the file.
 
     Parameters:
         path (Path): Restart file to read
@@ -171,13 +170,9 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
         validate_format_version(format_version, path)
         validate_all_variables_present(ncfile.variables, path)
 
-        if COLUMN_ID_VARIABLE in ncfile.variables:
-            file_column_ids = _values(ncfile, COLUMN_ID_VARIABLE, path)
-            n_file_columns = len(file_column_ids)
-            rows = _rows_by_column_id(file_column_ids, column_ids, path)
-        else:
-            n_file_columns = len(column_ids)
-            rows = np.arange(n_file_columns)
+        file_column_ids = _values(ncfile, COLUMN_ID_VARIABLE, path)
+        n_file_columns = len(file_column_ids)
+        rows = _rows_by_column_id(file_column_ids, column_ids, path)
 
         # Read only the range of rows that holds the grid's columns
         first, last = (rows.min(), rows.max() + 1) if len(rows) else (0, 0)
