@@ -37,7 +37,8 @@ def split_restart_file(restart_file: Path, partitioning: Path, out_dir: Path | N
     """
     Write out_dir/part.<n>.nc for every partition n of partitioning, with the rows of restart_file for its cells.
 
-    Every variable of the file has the columns along its first axis.
+    Every variable of the file has the columns along its first axis. The global attributes of restart_file, e.g. the
+    format version, carry over to every partition.
 
     @param[in] out_dir by default restart_<time>/partitioning.<N> next to restart_file restart_<time>.nc, where a run
                        on N ranks reads it
@@ -50,6 +51,7 @@ def split_restart_file(restart_file: Path, partitioning: Path, out_dir: Path | N
                 "of the partitions."
             )
         variables = {name: np.asarray(var[:]) for name, var in src.variables.items()}
+        global_attributes = {name: src.getncattr(name) for name in src.ncattrs()}
 
     file_column_ids = variables[COLUMN_ID_VARIABLE]
     sorter = np.argsort(file_column_ids, kind="stable")
@@ -75,6 +77,7 @@ def split_restart_file(restart_file: Path, partitioning: Path, out_dir: Path | N
             )
 
         with Dataset(out_dir / f"part.{partition_id}.nc", "w", format="NETCDF4") as dst:
+            dst.setncatts(global_attributes)
             for name, values in variables.items():
                 _write_variable(dst, name, values[rows] if values.ndim else values)
 

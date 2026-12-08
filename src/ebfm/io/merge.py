@@ -58,14 +58,20 @@ def _check_ids(ids: np.ndarray, what: str, directory: Path) -> None:
 
 def merge_restart_files(files: list[Path], directory: Path) -> tuple[dict, dict, dict, dict]:
     """
-    Concatenate the restart files of the partitions along the columns, ordered by column id.
+    Concatenate the restart files of the partitions along the columns, ordered by column id. The global attributes,
+    e.g. the format version, are those of the partitions, which must agree.
 
     Every variable of a restart file has the columns along its first axis and one dimension of its own per axis.
     """
-    parts = [_read(f)[1] for f in files]
+    read = [_read(f) for f in files]
+    parts = [variables for _, variables, _, _ in read]
     for f, part in zip(files, parts):
         if COLUMN_ID_VARIABLE not in part:
             raise ValueError(f"{f} has no '{COLUMN_ID_VARIABLE}' variable.")
+    global_attributes = read[0][3]
+    for f, (_, _, _, attributes) in zip(files, read):
+        if attributes != global_attributes:
+            raise ValueError(f"The global attributes of {f} differ from those of {files[0]}: {attributes}.")
 
     column_ids = np.concatenate([part[COLUMN_ID_VARIABLE][1] for part in parts])
     _check_ids(column_ids, "column", directory)
@@ -76,7 +82,7 @@ def merge_restart_files(files: list[Path], directory: Path) -> tuple[dict, dict,
         values = np.concatenate([part[name][1] for part in parts])[order]
         variables[name] = (var_dims, values)
         dims.update(zip(var_dims, values.shape))
-    return dims, variables, {}, {}
+    return dims, variables, {}, global_attributes
 
 
 def merge_output_files(files: list[Path], directory: Path) -> tuple[dict, dict, dict, dict]:

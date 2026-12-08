@@ -132,6 +132,14 @@ def _assert_same_variables(expected_file: Path, actual_file: Path) -> None:
             np.testing.assert_array_equal(actual[name][:], var[:], err_msg=name)
 
 
+def _assert_same_global_attributes(expected_file: Path, actual_file: Path) -> None:
+    """The two files have the same global attributes, e.g. the format version of a restart file."""
+    with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
+        assert {a: actual.getncattr(a) for a in actual.ncattrs()} == {
+            a: expected.getncattr(a) for a in expected.ncattrs()
+        }
+
+
 def _assert_same_references(actual: dict[str, np.ndarray], expected: dict[str, np.ndarray]) -> None:
     assert sorted(actual) == sorted(expected)
     for key in expected:
@@ -184,9 +192,11 @@ def test_restart_files_of_partitioned_and_serial_runs(tmp_path):
 
     _tool("merge", restart_dir, "-o", tmp_path / "merged.nc")
     _assert_same_variables(restart_file, tmp_path / "merged.nc")
+    _assert_same_global_attributes(restart_file, tmp_path / "merged.nc")
     _tool("split_restart", restart_file, mesh_dir / f"partitioning.{N_PARTITIONS}", "-o", tmp_path / "split")
     for part in restart_dir.iterdir():
         _assert_same_variables(part, tmp_path / "split" / part.name)
+        _assert_same_global_attributes(part, tmp_path / "split" / part.name)
 
     # The restart file of the serial run, split for the partitioning
     shutil.copytree(tmp_path / "split", tmp_path / "from_serial" / restart_file.stem / "partitioning.3")
