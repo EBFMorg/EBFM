@@ -25,7 +25,13 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
-from .restart import validate_all_variables_present, validate_variable_shape
+from .restart import (
+    FORMAT_VERSION_ATTRIBUTE,
+    FORMAT_VERSION_WITHOUT_ATTRIBUTE,
+    validate_all_variables_present,
+    validate_format_version,
+    validate_variable_shape,
+)
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -587,6 +593,11 @@ def init_initial_conditions(
 
         # Open the NetCDF file
         with Dataset(io["bootfilein"], "r") as ncfile:
+            if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
+                format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)
+            else:
+                format_version = FORMAT_VERSION_WITHOUT_ATTRIBUTE
+            validate_format_version(format_version, io["bootfilein"])
             validate_all_variables_present(ncfile.variables, io["bootfilein"])
             # Iterate through all variables in the file
             for var_name in ncfile.variables:

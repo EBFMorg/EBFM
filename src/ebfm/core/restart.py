@@ -28,6 +28,13 @@ PER_LAYER_VARIABLES = ("subZ", "subW", "subD", "subS", "subT", "subTmean")
 # Every variable a restart file carries. The order is the order they are written in.
 RESTART_VARIABLES = PER_LAYER_VARIABLES + PER_COLUMN_VARIABLES
 
+# Global attribute holding the format of a restart file. Increase RESTART_FORMAT_VERSION whenever a run can no longer
+# resume from a file of the previous format. Files without the attribute were written before it existed (EBFM v0.9.0
+# or earlier) and have format 1.
+FORMAT_VERSION_ATTRIBUTE = "restart_format_version"
+RESTART_FORMAT_VERSION = 1
+FORMAT_VERSION_WITHOUT_ATTRIBUTE = 1
+
 
 def expected_shape(var_name: str, gpsum: int, nl: int) -> tuple[int, ...] | None:
     """
@@ -46,6 +53,24 @@ def expected_shape(var_name: str, gpsum: int, nl: int) -> tuple[int, ...] | None
     if var_name in PER_COLUMN_VARIABLES:
         return (gpsum,)
     return None
+
+
+def validate_format_version(format_version: int, source: Path) -> None:
+    """
+    Check that a restart file has the format this EBFM version writes.
+
+    Parameters:
+        format_version (int): The file's FORMAT_VERSION_ATTRIBUTE, or FORMAT_VERSION_WITHOUT_ATTRIBUTE if it has none
+        source (Path): Restart file being loaded, for the error message
+
+    Raises:
+        ValueError: if the format version is not RESTART_FORMAT_VERSION
+    """
+    if format_version != RESTART_FORMAT_VERSION:
+        raise ValueError(
+            f"Restart file {source} has format version {format_version}, but this EBFM version reads and writes "
+            f"format version {RESTART_FORMAT_VERSION}. Start the run without --restart-init instead."
+        )
 
 
 def validate_variable_shape(var_name: str, shape: tuple[int, ...], gpsum: int, nl: int, source: Path) -> None:

@@ -286,6 +286,10 @@ ebfm --matlab-mesh examples/dem_and_mask.mat --restart-dir examples/restart --re
 
 Note that it is necessary to provide a `--start-time` consistent with the given restart file.
 
+Restart files carry their format version in the global attribute `restart_format_version`.
+EBFM only resumes from restart files of the format version it writes.
+Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.
+
 ### Running on several MPI ranks
 
 EBFM splits a MATLAB grid over the MPI ranks of a run (requires `pip install 'ebfm[mpi]'`):
