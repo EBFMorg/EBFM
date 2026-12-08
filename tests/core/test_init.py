@@ -356,13 +356,13 @@ class TestRestartFormatVersion(unittest.TestCase):
         with Dataset(self.bootfile) as ncfile:
             self.assertEqual(ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE), RESTART_FORMAT_VERSION)
 
-    def test_restart_file_without_format_version_is_loaded(self):
+    def test_restart_file_without_format_version_is_rejected(self):
+        """Such files are format 1, whose non-glacier columns hold uniform layers that merging would rebuild."""
         with Dataset(self.bootfile, "r+") as ncfile:
             ncfile.delncattr(FORMAT_VERSION_ATTRIBUTE)
 
-        OUT, _, _ = self._load()
-
-        np.testing.assert_array_equal(OUT["subZ"], np.full((GPSUM, NL), 1.0))
+        with self.assertRaisesRegex(ValueError, r"has format version 1, but this EBFM version reads and writes"):
+            self._load()
 
     def test_restart_file_of_another_format_version_is_rejected(self):
         for format_version in (RESTART_FORMAT_VERSION - 1, RESTART_FORMAT_VERSION + 1):

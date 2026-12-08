@@ -289,6 +289,7 @@ Note that it is necessary to provide a `--start-time` consistent with the given 
 Restart files carry their format version in the global attribute `restart_format_version`.
 EBFM only resumes from restart files of the format version it writes.
 Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.
+Restart files of format version 1 do not work with EBFM v0.10.0 or later.
 
 ### Running on several MPI ranks
 
