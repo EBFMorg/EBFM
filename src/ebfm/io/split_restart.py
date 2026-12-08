@@ -80,6 +80,7 @@ def split_restart_file(restart_file: Path, partitioning: Path, out_dir: Path | N
             dst.setncatts(global_attributes)
             for name, values in variables.items():
                 _write_variable(dst, name, values[rows] if values.ndim else values)
+    return out_dir
 
 
 def _write_variable(ncfile: Dataset, name: str, values: np.ndarray) -> None:
