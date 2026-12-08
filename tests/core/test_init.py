@@ -23,7 +23,13 @@ from ebfm.core.comm import defaultComm
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
 from ebfm.core.config.grid import GridConfig
 from ebfm.core.config.time import TimeConfig
-from ebfm.core.restart import PER_COLUMN_VARIABLES, PER_LAYER_VARIABLES, RESTART_VARIABLES
+from ebfm.core.restart import (
+    FORMAT_VERSION_ATTRIBUTE,
+    PER_COLUMN_VARIABLES,
+    PER_LAYER_VARIABLES,
+    RESTART_FORMAT_VERSION,
+    RESTART_VARIABLES,
+)
 from ebfm.grid.elmer.mesh import TriangleMesh
 
 GPSUM = 5
@@ -239,6 +245,8 @@ class TestRestartFileShapeValidation(unittest.TestCase):
         # the time loop indexes `OUT["subZ"]`, far from the cause.
         bootfile = Path(self.tmpdir.name) / "restart_test_no_sub_z.nc"
         with Dataset(self.bootfile) as src, Dataset(bootfile, "w", format="NETCDF4") as dst:
+            for attribute_name in src.ncattrs():
+                dst.setncattr(attribute_name, src.getncattr(attribute_name))
             for dim_name, dimension in src.dimensions.items():
                 dst.createDimension(dim_name, len(dimension))
             for var_name, variable in src.variables.items():
@@ -297,6 +305,54 @@ class TestRestartFileShapeValidation(unittest.TestCase):
         )
 
         self.assertEqual(OUT["a_scalar"], 1.0)
+
+
+class TestRestartFormatVersion(unittest.TestCase):
+    """
+    A run resumes only from a restart file of the format version it writes itself.
+
+    Restart files without a format version were written before it existed and count as format version 1. Loading a
+    file of the current version is covered by `TestInitFromRestartFile`.
+    """
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
+        _write_restart_file(self.bootfile)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _load(self):
+        return init_initial_conditions(
+            {"alb_ice": 0.5},
+            _make_grid(),
+            {"bootfilein": self.bootfile},
+            {},
+            _make_column(),
+            init_with_restart_file=True,
+        )
+
+    def test_writer_writes_the_current_format_version(self):
+        with Dataset(self.bootfile) as ncfile:
+            self.assertEqual(ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE), RESTART_FORMAT_VERSION)
+
+    def test_restart_file_without_format_version_is_loaded(self):
+        with Dataset(self.bootfile, "r+") as ncfile:
+            ncfile.delncattr(FORMAT_VERSION_ATTRIBUTE)
+
+        OUT, _, _ = self._load()
+
+        np.testing.assert_array_equal(OUT["subZ"], np.full((GPSUM, NL), 1.0))
+
+    def test_restart_file_of_another_format_version_is_rejected(self):
+        for format_version in (RESTART_FORMAT_VERSION - 1, RESTART_FORMAT_VERSION + 1):
+            with self.subTest(format_version=format_version):
+                with Dataset(self.bootfile, "r+") as ncfile:
+                    ncfile.setncattr(FORMAT_VERSION_ATTRIBUTE, format_version)
+
+                with self.assertRaisesRegex(ValueError, rf"has format version {format_version}"):
+                    self._load()
 
 
 class TestRestartVariableManifest(unittest.TestCase):

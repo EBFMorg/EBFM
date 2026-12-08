@@ -9,7 +9,7 @@ import numpy as np
 
 import logging
 
-from .restart import RESTART_VARIABLES
+from .restart import FORMAT_VERSION_ATTRIBUTE, RESTART_FORMAT_VERSION, RESTART_VARIABLES
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,8 @@ def main(OUT, io, restartdir: Path):
             # Define the output NetCDF file path
             # Create a new NetCDF file to store the boot variables
             with Dataset(io["bootfileout"], "w", format="NETCDF4") as ncfile:
+                ncfile.setncattr(FORMAT_VERSION_ATTRIBUTE, RESTART_FORMAT_VERSION)
+
                 # Save each variable in the OUT dictionary to the NetCDF file
                 for var_name, var_data in OUT.items():
                     # Handle different variable dimensions
