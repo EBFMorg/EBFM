@@ -159,12 +159,12 @@ class ElmerIce(Component):
         """
         Update the glacier mask from the ice thickness Elmer/Ice reports back.
 
-        A column is glacier (mask = 1) where the ice is at least MIN_ICE_THICKNESS_GLACIER thick. The mask
+        A column is glacier (mask True) where the ice is at least MIN_ICE_THICKNESS_GLACIER thick. The mask
         controls the ice fraction sent to ICON-Land and whether layer merging/splitting runs on a column. When a
         column changes state, its existing layers are not adapted: a new glacier column starts from the uniform
         layers set up for non-glacier columns, and a column that becomes inactive keeps its double-depth layers
         without merging/splitting. Inactive columns still run the firn model. The array length never changes, only
-        the 0/1 values flip.
+        its values flip.
 
         @param[in,out] grid grid whose mask is updated in place
         @param[in] ice_thickness ice thickness received from Elmer/Ice, one value per column

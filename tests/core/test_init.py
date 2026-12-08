@@ -43,7 +43,7 @@ def _make_grid(number_of_columns: int = GPSUM) -> dict:
     `init_initial_conditions` derives the column count from the grid via
     `ebfm.core.grid.number_of_columns`, so the mask is what sets it.
     """
-    return {"mask": np.ones(number_of_columns, dtype=int)}
+    return {"mask": np.ones(number_of_columns, dtype=bool)}
 
 
 def _build_out_dict() -> dict:

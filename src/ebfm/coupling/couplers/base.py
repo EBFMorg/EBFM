@@ -6,7 +6,7 @@ from typing import TypeVar, Generic
 import numpy as np
 from enum import Enum
 
-from ebfm.core.grid import GridDict
+from ebfm.core.grid import GridDict, report_columns
 
 from ebfm.grid.elmer.mesh import Mesh as Grid  # for now use an alias
 
@@ -21,8 +21,6 @@ from ebfm.coupling.components import Component, id2class
 from ebfm.coupling.fields import FieldSet, GenericExchangeType
 
 logger = logging.getLogger(__name__)
-
-_MAX_REPORTED_COLUMNS = 5
 
 CouplerExchangeType = TypeVar("CouplerExchangeType")
 """Backend-specific exchange type used by a concrete coupler implementation.
@@ -243,18 +241,6 @@ class Coupler(ABC, Generic[CouplerExchangeType]):
     def _valid_range(self, component_name: str, field_name: str) -> tuple[float, float] | None:
         return self._field_definitions.get(field_name, component_name).valid_range
 
-    def _describe_columns(self, data: np.ndarray, bad: np.ndarray) -> str:
-        lines = []
-        for i in np.flatnonzero(bad)[:_MAX_REPORTED_COLUMNS]:
-            location = ""
-            if self._grid is not None and "lat" in self._grid and "lon" in self._grid:
-                location = f" (lat={self._grid['lat'][i]:.4f}, lon={self._grid['lon'][i]:.4f})"
-            lines.append(f"  column {i}{location}: {data[i]:.6g}")
-        n_bad = int(bad.sum())
-        if n_bad > _MAX_REPORTED_COLUMNS:
-            lines.append(f"  ... and {n_bad - _MAX_REPORTED_COLUMNS} more columns")
-        return "\n".join(lines)
-
     def _check_received(self, component_name: str, field_name: str, data: np.ndarray):
         """
         Reject received data that is NaN or outside the valid range of its field definition.
@@ -265,13 +251,23 @@ class Coupler(ABC, Generic[CouplerExchangeType]):
 
         @raises RuntimeError if a value is NaN or outside the valid range
         """
+        grid = self._grid if self._grid is not None else {}
+
+        def column_details(i):
+            return f"{data[i]:.6g}"
+
         nan = np.isnan(data)
         if nan.any():
             raise RuntimeError(
-                f"Received {int(nan.sum())} of {data.size} values of field '{field_name}' from component "
-                f"'{component_name}' as NaN, e.g. points the coupler did not interpolate, or a NaN source. Every EBFM "
-                "column needs a value, so check the coupling configuration, e.g. extend the interpolation stack of "
-                "this field with nnn or a fixed value as the last method.\n" + self._describe_columns(data, nan)
+                report_columns(
+                    f"Received {int(nan.sum())} of {data.size} values of field '{field_name}' from component "
+                    f"'{component_name}' as NaN, e.g. points the coupler did not interpolate, or a NaN source. Every "
+                    "EBFM column needs a value, so check the coupling configuration, e.g. extend the interpolation "
+                    "stack of this field with nnn or a fixed value as the last method.",
+                    np.flatnonzero(nan),
+                    grid,
+                    column_details,
+                )
             )
 
         valid_range = self._valid_range(component_name, field_name)
@@ -281,9 +277,14 @@ class Coupler(ABC, Generic[CouplerExchangeType]):
         outside = (data < low) | (data > high)
         if outside.any():
             raise RuntimeError(
-                f"Received {int(outside.sum())} of {data.size} values of field '{field_name}' from component "
-                f"'{component_name}' outside its valid range [{low:g}, {high:g}], e.g. a fill value of the coupling "
-                "configuration or wrong units.\n" + self._describe_columns(data, outside)
+                report_columns(
+                    f"Received {int(outside.sum())} of {data.size} values of field '{field_name}' from component "
+                    f"'{component_name}' outside its valid range [{low:g}, {high:g}], e.g. a fill value of the "
+                    "coupling configuration or wrong units.",
+                    np.flatnonzero(outside),
+                    grid,
+                    column_details,
+                )
             )
 
     @abstractmethod

@@ -917,7 +917,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
 
         # Precompute constants / reuse lookups
         max_subZ = column.max_subZ
-        mask1 = grid["mask"] == 1
+        is_glacier = grid["mask"]
         nsplit = len(column.split)
         top_thickness = (2.0**nsplit) * max_subZ
 
@@ -926,7 +926,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
             threshold = (2.0**n) * max_subZ
 
             # Merge Layers (Accumulation Case)
-            idx_merge = np.flatnonzero((OUT["subZ"][:, split] <= threshold) & mask1)
+            idx_merge = np.flatnonzero((OUT["subZ"][:, split] <= threshold) & is_glacier)
             if idx_merge.size:
                 # Snapshot only affected rows. Advanced indexing returns fresh
                 # copy (holds pre-merge values). OUT written in place, without
@@ -966,7 +966,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
                 OUT["subS"][idx_merge, -1] = 0.0
 
             # Split Layers (Ablation Case). idx_split reflects the post-merge state.
-            idx_split = np.flatnonzero((OUT["subZ"][:, split - 2] > threshold) & mask1)
+            idx_split = np.flatnonzero((OUT["subZ"][:, split - 2] > threshold) & is_glacier)
             if idx_split.size:
                 # Snapshot only the affected rows (post-merge values).
                 subZ_old = OUT["subZ"][idx_split]
