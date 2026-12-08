@@ -61,9 +61,7 @@ def _make_case(gpsum=48, nl=50, seed=7, snow_compaction="firn+snow", percolation
     C = INIT.init_constants()
 
     column = ColumnDiscretizationConfig(nl=nl)
-    grid = {"mask": np.ones(gpsum, dtype=int)}
-    # A few inactive columns, so the kernel's mask early-out is exercised.
-    grid["mask"][:3] = 0
+    grid = {"mask": np.ones(gpsum, dtype=bool)}
 
     phys = {"snow_compaction": snow_compaction, "percolation": percolation}
     dt = 1.0 / 24.0

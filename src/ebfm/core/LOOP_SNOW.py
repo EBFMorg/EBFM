@@ -56,7 +56,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
         OUT (dict): Output variables to store results.
         IN (dict): Input data for the model.
         dt (float): Global model time-step, shared by all columns.
-        grid (dict): Grid geometry, incl. the glacier mask.
+        grid (dict): Grid geometry, used to locate columns in error messages.
         phys (dict): Model physics settings.
         column (ColumnDiscretizationConfig): Column discretization, incl. max_subZ (max. top-layer thickness) and
             doubledepth/split (layer-merging/splitting thresholds, see layer_merging_and_splitting).
@@ -910,14 +910,13 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
     @profile
     def layer_merging_and_splitting():
         """
-        Layer merging and splitting
+        Layer merging and splitting, on every column whatever its glacier mask
         """
         if not column.doubledepth:
             return _SUCCESS
 
         # Precompute constants / reuse lookups
         max_subZ = column.max_subZ
-        is_glacier = grid["mask"]
         nsplit = len(column.split)
         top_thickness = (2.0**nsplit) * max_subZ
 
@@ -926,7 +925,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
             threshold = (2.0**n) * max_subZ
 
             # Merge Layers (Accumulation Case)
-            idx_merge = np.flatnonzero((OUT["subZ"][:, split] <= threshold) & is_glacier)
+            idx_merge = np.flatnonzero(OUT["subZ"][:, split] <= threshold)
             if idx_merge.size:
                 # Snapshot only affected rows. Advanced indexing returns fresh
                 # copy (holds pre-merge values). OUT written in place, without
@@ -966,7 +965,7 @@ def main(C, OUT, IN, dt: float, grid, phys, column):
                 OUT["subS"][idx_merge, -1] = 0.0
 
             # Split Layers (Ablation Case). idx_split reflects the post-merge state.
-            idx_split = np.flatnonzero((OUT["subZ"][:, split - 2] > threshold) & is_glacier)
+            idx_split = np.flatnonzero(OUT["subZ"][:, split - 2] > threshold)
             if idx_split.size:
                 # Snapshot only the affected rows (post-merge values).
                 subZ_old = OUT["subZ"][idx_split]

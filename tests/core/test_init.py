@@ -143,6 +143,25 @@ class TestInitFromRestartFile(unittest.TestCase):
             init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
 
 
+class TestInitialLayers(unittest.TestCase):
+    """The layers INIT sets up without a restart file."""
+
+    def test_every_column_gets_the_same_layers_whatever_its_mask(self):
+        """The glacier mask can change during a coupled run, so the layers must not depend on it."""
+        column = ColumnDiscretizationConfig(nl=8, max_subZ=0.1, split=(3, 5))
+        grid = {"mask": np.array([True, False, True, False, False])}
+
+        OUT, _, _ = init_initial_conditions(
+            INIT.init_constants(), grid, io={}, time={"ts": 0.0}, column=column, init_with_restart_file=False
+        )
+
+        # Thickness doubles one layer above each split index.
+        expected = [0.1, 0.1, 0.2, 0.2, 0.4, 0.4, 0.4, 0.4]
+        for i in range(len(grid["mask"])):
+            with self.subTest(column=i, mask=grid["mask"][i]):
+                np.testing.assert_allclose(OUT["subZ"][i], expected, rtol=1e-12)
+
+
 class TestRestartFileShapeValidation(unittest.TestCase):
     """
     A restart file must match the configured column discretization.
@@ -337,13 +356,13 @@ class TestRestartFormatVersion(unittest.TestCase):
         with Dataset(self.bootfile) as ncfile:
             self.assertEqual(ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE), RESTART_FORMAT_VERSION)
 
-    def test_restart_file_without_format_version_is_loaded(self):
+    def test_restart_file_without_format_version_is_rejected(self):
+        """Such files are format 1, whose non-glacier columns hold uniform layers that merging would rebuild."""
         with Dataset(self.bootfile, "r+") as ncfile:
             ncfile.delncattr(FORMAT_VERSION_ATTRIBUTE)
 
-        OUT, _, _ = self._load()
-
-        np.testing.assert_array_equal(OUT["subZ"], np.full((GPSUM, NL), 1.0))
+        with self.assertRaisesRegex(ValueError, r"has format version 1, but this EBFM version reads and writes"):
+            self._load()
 
     def test_restart_file_of_another_format_version_is_rejected(self):
         for format_version in (RESTART_FORMAT_VERSION - 1, RESTART_FORMAT_VERSION + 1):

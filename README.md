@@ -289,6 +289,7 @@ Note that it is necessary to provide a `--start-time` consistent with the given 
 Restart files carry their format version in the global attribute `restart_format_version`.
 EBFM only resumes from restart files of the format version it writes.
 Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.
+Restart files of format version 1 do not work with EBFM v0.10.0 or later.
 
 ### Running on several MPI ranks
 
@@ -334,9 +335,9 @@ Note that the abbreviation `--couple-to-icon` is ambiguous and no longer accepte
 With `--couple-to-elmer-ice`, EBFM sends `T_ice`, `smb_to_elmer`, and `runoff_to_elmer` to Elmer/Ice and
 receives `surface_elevation` and `ice_thickness` from it. All five fields must be declared for the Elmer component
 in the coupling configuration (`--coupler-config`); the run stops at startup if `ice_thickness` is missing. The
-received ice thickness updates the glacier mask. The mask controls the ice fraction sent to ICON-Land and whether
-layer merging/splitting runs on a column; when a column changes state, its existing layers are not adapted to the new
-state. Columns that become inactive still run the firn model.
+received ice thickness updates the glacier mask. The mask controls the ice fraction sent to ICON-Land. The firn layers
+do not depend on it, so a column that changes state keeps its layers, and columns that become inactive still run the
+firn model.
 
 Note that the coupling uses the Python bindings of YAC. Additionally, EBFM must
 be run in a MPMD (multiple process multiple data) run.
