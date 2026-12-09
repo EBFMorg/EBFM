@@ -556,7 +556,13 @@ def calculate_step_sizes(az):
 
 
 def init_initial_conditions(
-    C, grid: GridDict, io, time, column: ColumnDiscretizationConfig, init_with_restart_file: bool
+    C,
+    grid: GridDict,
+    io,
+    time,
+    column: ColumnDiscretizationConfig,
+    init_with_restart_file: bool,
+    restore_elevation_from_restart: bool = False,
 ):
     """
     Sets the model's initial conditions at the start of the simulation.
@@ -568,6 +574,9 @@ def init_initial_conditions(
         time (dict): Dictionary with time-related parameters (e.g. ts).
         column (ColumnDiscretizationConfig): How each column is divided into layers.
         init_with_restart_file (bool): Flag indicating whether to initialize from a restart file or set manually.
+        restore_elevation_from_restart (bool): Whether to resume on the surface elevation of the restart file,
+            i.e. grid["z"] = OUT["surface_elevation"]. Only meaningful for coupled runs, where Elmer/Ice may
+            have updated the elevation beyond the mesh/DEM value of initialization.
 
     Returns:
         OUT (dict): Dictionary containing model outputs initialized with default or restart file values.
@@ -632,6 +641,9 @@ def init_initial_conditions(
             units="days since 1970-01-01 00:00:00",
             calendar="gregorian",
         )
+
+        if restore_elevation_from_restart:
+            grid["z"] = OUT["surface_elevation"]
 
     else:
         logger.info("Initialize from manually set conditions...")
