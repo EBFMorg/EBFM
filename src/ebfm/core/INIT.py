@@ -5,7 +5,7 @@
 import os
 import numpy as np
 from pyproj import Transformer
-from netCDF4 import Dataset, num2date
+from netCDF4 import num2date
 
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -25,13 +25,7 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
-from .restart import (
-    FORMAT_VERSION_ATTRIBUTE,
-    FORMAT_VERSION_WITHOUT_ATTRIBUTE,
-    validate_all_variables_present,
-    validate_format_version,
-    validate_variable_shape,
-)
+from .restart import partition_file_name, partitioning_name, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -50,8 +44,21 @@ def create_restart_file_name(time: datetime) -> str:
     Returns:
         str: The generated restart file name.
     """
-    restart_file_prefix = "restart_"
-    return restart_file_prefix + iso8601(time) + ".nc"
+    return create_restart_dir_name(time) + ".nc"
+
+
+def create_restart_dir_name(time: datetime) -> str:
+    """
+    Name of the directory that holds the restart files of the partitions of a partitioned grid, in a directory per
+    partitioning.
+
+    Parameters:
+        time (datetime): The time to include in the directory name.
+
+    Returns:
+        str: The restart file name without its suffix.
+    """
+    return "restart_" + iso8601(time)
 
 
 def create_output_file_name(time: datetime) -> str:
@@ -64,8 +71,51 @@ def create_output_file_name(time: datetime) -> str:
     Returns:
         str: The generated output file name.
     """
-    output_file_prefix = "output_"
-    return output_file_prefix + iso8601(time) + ".nc"
+    return create_output_dir_name(time) + ".nc"
+
+
+def create_output_dir_name(time: datetime) -> str:
+    """
+    Name of the directory that holds the output files of the partitions of a partitioned mesh, one per partition.
+
+    Parameters:
+        time (datetime): The time to include in the directory name.
+
+    Returns:
+        str: The output file name without its suffix.
+    """
+    return "output_" + iso8601(time)
+
+
+def _restart_file_to_read(restartdir: Path, time: datetime, n_partitions: int | None) -> Path:
+    """
+    The restart file to start from at time, or for a run on a partitioned grid, the directory of the restart files
+    of the partitions of its partitioning, restart_<time>/partitioning.<n_partitions>.
+    """
+    file = restartdir / create_restart_file_name(time)
+    if n_partitions is None:
+        to_read = file
+    else:
+        to_read = restartdir / create_restart_dir_name(time) / partitioning_name(n_partitions)
+    if to_read.exists():
+        return to_read
+
+    message = f"Restart file {to_read} does not exist."
+    other = sorted((restartdir / create_restart_dir_name(time)).glob("partitioning.*"))
+    if n_partitions is not None and file.exists():
+        message += (
+            f" Split the restart file {file} for this partitioning with 'python -m ebfm.io.split_restart {file} "
+            "<partitioning of the grid>'."
+        )
+    elif other:
+        message += (
+            f" There are restart files of other partitionings: {', '.join(map(str, other))}. Merge them into "
+            f"{file.name} with 'python -m ebfm.io.merge {other[0]}'"
+        )
+        if n_partitions is not None:
+            message += " and split that for this partitioning with 'python -m ebfm.io.split_restart'"
+        message += "."
+    raise AssertionError(message)
 
 
 def init_config(
@@ -118,7 +168,18 @@ def init_config(
     io = {}
 
     io["homedir"] = Path(os.getcwd())  # Home directory
-    io["outfile"] = output_config.output_dir / create_output_file_name(time_config.start_time)  # Output file
+    # With a partitioned mesh, every rank writes the output and restart file of its own partition
+    partition_id = grid_config.partition_id if grid_config.is_partitioned else None
+    n_partitions = grid_config.num_partitions if grid_config.is_partitioned else None
+    io["partition_id"] = partition_id
+    if partition_id is None:
+        io["outfile"] = output_config.output_dir / create_output_file_name(time_config.start_time)
+    else:
+        io["outfile"] = (
+            output_config.output_dir
+            / create_output_dir_name(time_config.start_time)
+            / partition_file_name(partition_id)
+        )
     assert output_config.allow_overwrite or not io["outfile"].exists(), (
         f"Output file {io['outfile']} already exists! Please choose a different output directory or start "
         f"time, or pass --allow-output-overwrite to overwrite it."
@@ -132,10 +193,17 @@ def init_config(
         write_restart_file = True
 
         if initialize_from_restart_file:
-            io["bootfilein"] = restartdir / create_restart_file_name(time_config.start_time)
-            assert io["bootfilein"].exists(), f"Restart file {io['bootfilein']} does not exist!"
+            io["bootfilein"] = _restart_file_to_read(restartdir, time_config.start_time, n_partitions)
 
-        io["bootfileout"] = restartdir / create_restart_file_name(time_config.end_time)
+        if partition_id is None:
+            io["bootfileout"] = restartdir / create_restart_file_name(time_config.end_time)
+        else:
+            io["bootfileout"] = (
+                restartdir
+                / create_restart_dir_name(time_config.end_time)
+                / partitioning_name(n_partitions)
+                / partition_file_name(partition_id)
+            )
         assert not io["bootfileout"].exists(), (
             f"Restart file {io['bootfileout']} already exists! Please choose a different restart directory or end "
             f"time to avoid overwriting existing restart files."
@@ -222,7 +290,7 @@ def init_constants():
     return C
 
 
-def init_grid(grid: GridDict, io, config: GridConfig, comm):
+def init_grid(grid: GridDict, config: GridConfig, comm):
     """
     Initializes the GridDict based on the given GridConfig.
 
@@ -233,7 +301,6 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
 
     Parameters:
         grid (GridDict): Dictionary to store grid-related parameters.
-        io (dict): Dictionary with I/O settings (e.g. bootfilein, bootfileout, homedir).
         config (GridConfig): Grid configuration object containing settings for grid initialization.
         comm: EBFM's MPI communicator, whose ranks hold the columns of the domain.
     """
@@ -248,18 +315,8 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         assert (
             config.grid_type in grid_input_type_supporting_dem
         ), f"Additional DEM file can only be specified for {grid_input_type_supporting_dem}."
-        if config.is_partitioned:
-            mesh: Mesh = read_elmer_mesh(
-                mesh_root=config.mesh_file,
-                is_partitioned=config.is_partitioned,
-                partition_id=config.partition_id,
-                source_crs_epsg=config.elmer_mesh_crs_epsg,
-            )
-        else:
-            mesh: Mesh = read_elmer_mesh(
-                mesh_root=config.mesh_file,
-                source_crs_epsg=config.elmer_mesh_crs_epsg,
-            )
+        mesh = _read_elmer_mesh(config)
+        mesh.compute_geometry()
 
         grid["column_id"] = mesh.cell_ids
         _set_cell_center_coordinates(grid, mesh)
@@ -287,10 +344,8 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
         # TODO later add slope
         # dzdx, dzdy = mesh.dzdy, mesh.dzdy
     elif config.grid_type is GridInputType.ELMER:  # Read grid and elevations from Elmer
-        mesh: Mesh = read_elmer_mesh(
-            config.mesh_file,
-            source_crs_epsg=config.elmer_mesh_crs_epsg,
-        )
+        mesh = _read_elmer_mesh(config)
+        mesh.compute_geometry()
 
         # assuming mesh.nodes contains DEM data in the z component
         # see README.md for the required preprocessing steps.
@@ -333,12 +388,9 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
             grid["lon_2D"] = input_data["lon"]
             grid["lat_2D"] = input_data["lat"]
 
-        # Columns as flat indices into the 2-D fields; in a run on several MPI ranks a contiguous block of them,
-        # the first block on rank 0. The 2-D fields stay whole: the output writer places all columns into them.
+        # Columns as flat indices into the 2-D fields. A partition of the grid has the 2-D fields of the whole grid,
+        # with only its own cells active.
         ind = np.flatnonzero(mask_2D)
-        if config.num_partitions > 1:
-            assert 1 <= config.partition_id <= config.num_partitions, f"Invalid partition id {config.partition_id}."
-            ind = np.array_split(ind, config.num_partitions)[config.partition_id - 1]
         grid["ind"] = (ind,)
         grid["column_id"] = ind
 
@@ -422,6 +474,18 @@ def init_grid(grid: GridDict, io, config: GridConfig, comm):
     validate_grid(grid)
 
     return grid
+
+
+def _read_elmer_mesh(config: GridConfig) -> Mesh:
+    """The Elmer mesh of this rank: its partition of a partitioned mesh, else the whole mesh."""
+    if config.is_partitioned:
+        return read_elmer_mesh(
+            mesh_root=config.mesh_file,
+            is_partitioned=True,
+            partition_id=config.partition_id,
+            source_crs_epsg=config.elmer_mesh_crs_epsg,
+        )
+    return read_elmer_mesh(mesh_root=config.mesh_file, source_crs_epsg=config.elmer_mesh_crs_epsg)
 
 
 def slope_azimuth(slope_x: np.ndarray, slope_y: np.ndarray) -> np.ndarray:
@@ -600,41 +664,7 @@ def init_initial_conditions(
     if init_with_restart_file:
         logger.info(f"Initialize from restart file: {io['bootfilein']}...")
 
-        # Open the NetCDF file
-        with Dataset(io["bootfilein"], "r") as ncfile:
-            if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
-                format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)
-            else:
-                format_version = FORMAT_VERSION_WITHOUT_ATTRIBUTE
-            validate_format_version(format_version, io["bootfilein"])
-            validate_all_variables_present(ncfile.variables, io["bootfilein"])
-            # Iterate through all variables in the file
-            for var_name in ncfile.variables:
-                # Read the variable data. netCDF4 returns a numpy.ma.MaskedArray
-                # here whenever the variable defines a fill value, regardless of
-                # whether any missing values are actually present.
-                var_data = ncfile.variables[var_name][:]
-                # Restart files are expected to be fully populated. Mixing masked
-                # arrays into the simulation state is unsafe: numpy's masked-array
-                # ufuncs silently ignore `where=` when combining masks (only the
-                # data respects `where`), so masks can leak into cells they
-                # should not and snowball across timesteps. Verify the assumption
-                # holds, then drop down to a plain ndarray.
-                assert not np.ma.is_masked(var_data), (
-                    f"Restart variable '{var_name}' in {io['bootfilein']} contains missing values, "
-                    "which is not supported."
-                )
-                if isinstance(var_data, np.ma.MaskedArray):
-                    var_data = var_data.data
-
-                # Perform consistency checks
-                validate_variable_shape(var_name, var_data.shape, gpsum, nl, io["bootfilein"])
-
-                # If a variable has no dimensions (scalar), convert it to a Python scalar
-                if var_data.shape == ():  # Scalar variable
-                    var_data = var_data.item()
-                # Save the variable data to the dictionary
-                OUT[var_name] = var_data
+        OUT = read_restart_file(io["bootfilein"], nl, grid, io.get("partition_id"))
 
         OUT["timelastsnow"] = num2date(
             OUT["timelastsnow_netCDF"],

@@ -132,6 +132,9 @@ def read_dem_xios(dem_file: Path, mesh: TriangleMesh):
     and maps to cell centers via arithmetic averaging of scalar field values.
     (For coordinate averaging, see mesh._compute_cell_centers() which uses spherical geometry.)
 
+    The file stores the values by Elmer node id: the value of node id i is at position i - 1. The mesh may hold only
+    part of the nodes, e.g. the partition of one MPI rank.
+
     Args:
         dem_file (Path): Path to the DEM NetCDF file.
         mesh (TriangleMesh): Mesh object with vertex and cell information
@@ -148,13 +151,16 @@ def read_dem_xios(dem_file: Path, mesh: TriangleMesh):
         raw_zs = np.squeeze(nc["zs"][:])
         raw_h = np.squeeze(nc["h"][:])
 
-    zs_vertices = _checked_values(raw_zs, "zs", dem_file, "vertex")
-    h_vertices = _checked_values(raw_h, "h", dem_file, "vertex")
+    n_nodes = len(raw_zs)
+    if mesh.vertex_ids.min() < 1 or mesh.vertex_ids.max() > n_nodes:
+        raise ValueError(
+            f"The Elmer mesh has node ids {mesh.vertex_ids.min()}..{mesh.vertex_ids.max()}, but {dem_file} has values "
+            f"for node ids 1..{n_nodes} only."
+        )
 
-    assert len(zs_vertices) == len(mesh.x_vertices), (
-        f"Surface mesh ({len(zs_vertices)} vertices) and Elmer mesh "
-        f"({len(mesh.x_vertices)} vertices) do not have the same number of vertices"
-    )
+    # Values of the mesh's vertices, in the order of its local vertex indices
+    zs_vertices = _checked_values(raw_zs[mesh.vertex_ids - 1], "zs", dem_file, "vertex")
+    h_vertices = _checked_values(raw_h[mesh.vertex_ids - 1], "h", dem_file, "vertex")
 
     low, high = PLAUSIBLE_ICE_THICKNESS
     outside = (h_vertices < low) | (h_vertices > high)
