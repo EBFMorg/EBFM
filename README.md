@@ -295,9 +295,9 @@ mpirun -np 4 ebfm --matlab-mesh examples/dem_and_mask.mat --create-partitioning 
   `GRID.partitioning.N` next to a MATLAB or NetCDF grid file `GRID.mat` or
   `GRID.nc`. `--create-partitioning` creates it if it does not exist, by
   splitting the grid into N contiguous blocks of columns.
-* Every rank writes the output and restart files of its own partition, and
-  `python -m ebfm.io.merge` merges them into the file of a run on a single
-  rank.
+* Every rank writes the output and restart files of its own partition, with
+  the values of its own columns only, and `python -m ebfm.io.merge` merges them
+  into the file of a run on a single rank.
 * Not supported on several ranks, and rejected with an error: shading and
   `--forcing-dir`.
 * `--no-check-grid-distribution` skips the start-up check that every column is

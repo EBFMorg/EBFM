@@ -237,6 +237,22 @@ class TestNetCDFOutputSmoke(unittest.TestCase):
                 np.testing.assert_allclose(flat[list(GLACIER_INDICES), :], out["subT"])
                 self.assertEqual(sub_t.count(), GPSUM * NL)
 
+    def test_partition_of_structured_grid_writes_only_its_own_columns(self):
+        """
+        The file of a partition of a structured grid holds its output variables on (time, column[, nl]), in the
+        order of its column ids, which ebfm.io.merge turns into (time, y, x[, nl]) fields.
+        """
+        grid = {**_structured_grid(), "is_partitioned": True}
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, out = _write_single_step(tmp, grid)
+
+            with Dataset(path) as nc:
+                np.testing.assert_array_equal(nc["column_id"][:], GLACIER_INDICES)
+                self.assertEqual(nc["smb"].dimensions, ("time", "column"))
+                self.assertEqual(nc["subT"].dimensions, ("time", "column", "nl"))
+                np.testing.assert_allclose(nc["smb"][0], out["smb"])
+                np.testing.assert_allclose(nc["subT"][0], out["subT"])
+
     def test_ebm_diagnostics_written_when_coupled_to_icon_land(self):
         """
         When coupled to ICON-Land, OUT["ebm_diagnostics"] (the results of EBFM's own

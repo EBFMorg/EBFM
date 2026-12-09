@@ -129,9 +129,10 @@ def merge_output_files(files: list[Path], directory: Path) -> tuple[dict, dict, 
 
 def merge_structured_output_files(files: list[Path], directory: Path) -> tuple[dict, dict, dict, dict]:
     """
-    Combine the output files of the partitions of a structured grid, whose (y, x) fields hold values only at the
-    cells of their own columns: each partition contributes the values at its columns, the grid fields and the time
-    axis are those of the first file.
+    Combine the output files of the partitions of a structured grid, which hold their output variables on
+    dimensions (time, column[, nl]), into (time, y, x[, nl]) fields: each column goes to the cell of the (y, x)
+    plane whose flat index is its column id, cells without a column get the fill value. The grid fields and the
+    time axis are those of the first file.
     """
     parts = [_read(f) for f in files]
     first_dims, first_variables, attributes, global_attributes = parts[0]
@@ -145,20 +146,20 @@ def merge_structured_output_files(files: list[Path], directory: Path) -> tuple[d
 
     dims = dict(first_dims)
     dims["column"] = len(column_ids)
+    plane = (first_dims["y"], first_dims["x"])
     merged = {}
     for name, (var_dims, values) in first_variables.items():
         if name == COLUMN_ID_VARIABLE:
             values = np.sort(column_ids)
-        elif "time" in var_dims and "y" in var_dims and var_dims[var_dims.index("y") + 1 :][:1] == ("x",):
-            # Index the cells of the (y, x) plane by their flat index, the column id
-            axis = var_dims.index("y")
-            values = values.copy()
-            flat = values.reshape(values.shape[:axis] + (-1,) + values.shape[axis + 2 :])
+        elif "column" in var_dims:
+            axis = var_dims.index("column")
+            fill_value = attributes[name].get("_FillValue", np.nan)
+            flat = np.full(values.shape[:axis] + (plane[0] * plane[1],) + values.shape[axis + 1 :], fill_value)
             for variables in part_variables:
-                part_values = variables[name][1]
-                part_flat = part_values.reshape(part_values.shape[:axis] + (-1,) + part_values.shape[axis + 2 :])
                 at_columns = (slice(None),) * axis + (variables[COLUMN_ID_VARIABLE][1],)
-                flat[at_columns] = part_flat[at_columns]
+                flat[at_columns] = variables[name][1]
+            values = flat.reshape(values.shape[:axis] + plane + values.shape[axis + 1 :]).astype(values.dtype)
+            var_dims = var_dims[:axis] + ("y", "x") + var_dims[axis + 1 :]
         merged[name] = (var_dims, values)
     return dims, merged, attributes, global_attributes
 

@@ -143,6 +143,11 @@ def _output_dimensions(varname, grid, column):
             return ("time", "cell", "nl"), (1, grid["x"].shape[0], column.nl)
         return ("time", "cell"), (1, grid["x"].shape[0])
 
+    if grid.get("is_partitioned"):
+        if varname.startswith("sub"):
+            return ("time", "column", "nl"), (1, len(grid["column_id"]), column.nl)
+        return ("time", "column"), (1, len(grid["column_id"]))
+
     if varname.startswith("sub"):
         return ("time", "y", "x", "nl"), (1, grid["x_2D"].shape[0], grid["x_2D"].shape[1], column.nl)
     return ("time", "y", "x"), (1, grid["x_2D"].shape[0], grid["x_2D"].shape[1])
@@ -150,7 +155,7 @@ def _output_dimensions(varname, grid, column):
 
 def _write_output_variable(nc_file, varname, var_1D, time_index, grid, column):
     """Write one model output variable to an open NetCDF file."""
-    if grid["is_unstructured"]:
+    if grid["is_unstructured"] or grid.get("is_partitioned"):
         if varname.startswith("sub"):
             nc_file[varname][time_index, :, :] = var_1D
         else:
@@ -176,7 +181,9 @@ def main(OUTFILE, io, OUT, grid, t, time, column):
     (time, cell), with optional mesh topology if grid["mesh"] is available.
 
     Every rank writes the file of its own columns. On a partitioned grid, the file also holds their column ids (and
-    the vertex ids of a mesh), with which ebfm.io.merge merges the files of all partitions.
+    the vertex ids of a mesh), with which ebfm.io.merge merges the files of all partitions. The file of a partition
+    of a structured grid holds the (y, x) grid fields of the whole grid, and its output variables only at its own
+    columns, on dimensions (time, column).
     """
     # Specify variables to be written
     if is_first_time_step(t):

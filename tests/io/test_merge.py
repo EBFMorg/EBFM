@@ -163,11 +163,13 @@ class TestMergeUnstructuredOutputFiles(unittest.TestCase):
 
 class TestMergeStructuredOutputFiles(unittest.TestCase):
     """
-    The output files of the partitions of a 2 x 3 structured grid merge into one: each partition contributes the
-    values at its own columns, the flat indices 0 and 4 and the flat indices 2 and 5.
+    The output files of the partitions of a 2 x 3 structured grid, with their output variables on their own
+    columns, merge into (y, x) fields: one partition has the flat indices 4 and 0, the other 2 and 5, and the cells
+    1 and 3 have no column.
     """
 
-    PARTITIONS = {1: [0, 4], 2: [2, 5]}
+    PARTITIONS = {1: [4, 0], 2: [2, 5]}
+    NL = 2
 
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -175,16 +177,19 @@ class TestMergeStructuredOutputFiles(unittest.TestCase):
         self.output.mkdir()
         for partition_id, ids in self.PARTITIONS.items():
             self._write_part(partition_id, ids)
+        self.merged = Path(self.tmpdir.name) / "merged.nc"
 
     def tearDown(self):
         self.tmpdir.cleanup()
 
     @staticmethod
-    def _field(ids, time: int) -> np.ndarray:
-        """smb at time: 100 * time + the flat index at the given columns, fill values elsewhere."""
-        values = np.full(6, _FILL)
-        values[ids] = 100.0 * time + np.asarray(ids)
-        return values.reshape(2, 3)
+    def _smb(ids, time: int) -> np.ndarray:
+        """smb at time: 100 * time + the flat index of the column."""
+        return 100.0 * time + np.asarray(ids, dtype=float)
+
+    def _subT(self, ids, time: int) -> np.ndarray:
+        """subT at time: 100 * time + 10 * the flat index of the column + the layer."""
+        return self._smb(10 * np.asarray(ids), time)[:, None] + np.arange(self.NL)
 
     def _write_part(self, partition_id: int, ids: list[int]) -> None:
         with Dataset(self.output / f"part.{partition_id}.nc", "w") as nc:
@@ -192,21 +197,41 @@ class TestMergeStructuredOutputFiles(unittest.TestCase):
             nc.createDimension("y", 2)
             nc.createDimension("x", 3)
             nc.createDimension("column", len(ids))
+            nc.createDimension("nl", self.NL)
             nc.createVariable("time", "f8", ("time",))[:] = [3.0, 4.0]
             nc.createVariable("column_id", "i8", ("column",))[:] = ids
             nc.createVariable("x", "f8", ("y", "x"))[:] = np.arange(6.0).reshape(2, 3)
-            smb = nc.createVariable("smb", "f4", ("time", "y", "x"), fill_value=_FILL)
-            smb[:] = np.stack([self._field(ids, t) for t in (0, 1)])
+            smb = nc.createVariable("smb", "f4", ("time", "column"), fill_value=_FILL)
+            smb.units = "m w.e."
+            smb[:] = np.stack([self._smb(ids, t) for t in (0, 1)])
+            subT = nc.createVariable("subT", "f4", ("time", "column", "nl"), fill_value=_FILL)
+            subT[:] = np.stack([self._subT(ids, t) for t in (0, 1)])
 
-    def test_each_partition_contributes_its_columns(self):
-        merge_partition_files(self.output, Path(self.tmpdir.name) / "merged.nc")
+    def test_columns_go_to_their_cells(self):
+        merge_partition_files(self.output, self.merged)
 
-        merged = _variables(Path(self.tmpdir.name) / "merged.nc")
-        all_ids = [0, 2, 4, 5]
-        np.testing.assert_array_equal(merged["column_id"], all_ids)
-        np.testing.assert_array_equal(merged["smb"], np.stack([self._field(all_ids, t) for t in (0, 1)]))
+        merged = _variables(self.merged)
+        np.testing.assert_array_equal(merged["column_id"], [0, 2, 4, 5])
         np.testing.assert_array_equal(merged["x"], np.arange(6.0).reshape(2, 3))
         np.testing.assert_array_equal(merged["time"], [3.0, 4.0])
+        for t in (0, 1):
+            np.testing.assert_array_equal(merged["smb"][t].flat[[0, 2, 4, 5]], self._smb([0, 2, 4, 5], t))
+            np.testing.assert_array_equal(
+                merged["subT"][t].reshape(6, self.NL)[[0, 2, 4, 5]], self._subT([0, 2, 4, 5], t)
+            )
+
+    def test_cells_without_column_are_fill_values(self):
+        merge_partition_files(self.output, self.merged)
+
+        with Dataset(self.merged) as nc:
+            self.assertEqual(nc["smb"].dimensions, ("time", "y", "x"))
+            self.assertEqual(nc["subT"].dimensions, ("time", "y", "x", "nl"))
+            self.assertEqual(nc["smb"].units, "m w.e.")
+            smb = nc["smb"][:]
+            subT = nc["subT"][:]
+        np.testing.assert_array_equal(smb.mask.reshape(2, 6)[:, [1, 3]], True)
+        np.testing.assert_array_equal(subT.mask.reshape(2, 6, self.NL)[:, [1, 3]], True)
+        self.assertFalse(smb.mask.reshape(2, 6)[:, [0, 2, 4, 5]].any())
 
 
 if __name__ == "__main__":
