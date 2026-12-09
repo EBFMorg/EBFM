@@ -143,6 +143,71 @@ class TestInitFromRestartFile(unittest.TestCase):
             init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
 
 
+class TestRestoreElevationFromRestart(unittest.TestCase):
+    """`grid["z"]` resumes on the elevation of the restart file only when the restart follows a coupled run.
+
+    Elmer/Ice may update the surface elevation beyond the mesh/DEM value of initialization; a restart of
+    such a run continues on that elevation. Uncoupled runs keep the mesh/DEM elevation, which is what
+    they had when the restart file was written, so the flag defaults to off and `main.py` sets it from
+    `coupler.has_coupling_to("elmer_ice")`.
+    """
+
+    RESTORED_ELEVATION = 123.0
+    INIT_ELEVATION = 500.0
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
+        out = _build_out_dict()
+        out["surface_elevation"] = np.full((GPSUM,), self.RESTORED_ELEVATION)
+        write_restart_file(
+            out,
+            {"writebootfile": True, "bootfileout": self.bootfile},
+            restartdir=self.bootfile.parent,
+        )
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _init(self, restore_elevation_from_restart):
+        grid = {**_make_grid(), "z": np.full((GPSUM,), self.INIT_ELEVATION)}
+        init_initial_conditions(
+            {"alb_ice": 0.5},
+            grid,
+            {"bootfilein": self.bootfile},
+            {},
+            _make_column(),
+            init_with_restart_file=True,
+            restore_elevation_from_restart=restore_elevation_from_restart,
+        )
+        return grid
+
+    def test_coupled_restart_restores_the_surface_elevation(self):
+        grid = self._init(restore_elevation_from_restart=True)
+
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.RESTORED_ELEVATION))
+
+    def test_uncoupled_restart_keeps_the_mesh_dem_elevation(self):
+        grid = self._init(restore_elevation_from_restart=False)
+
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.INIT_ELEVATION))
+
+    def test_restore_is_a_noop_on_a_cold_start(self):
+        # The flag only matters in the restart branch; a cold start sets z from the grid as always.
+        grid = {**_make_grid(), "z": np.full((GPSUM,), self.INIT_ELEVATION)}
+        init_initial_conditions(
+            {"alb_ice": 0.5, "Dice": 917.0, "alb_fresh": 0.9},
+            grid,
+            {"bootfilein": None},
+            {"ts": 0.0},
+            _make_column(),
+            init_with_restart_file=False,
+            restore_elevation_from_restart=True,
+        )
+
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.INIT_ELEVATION))
+
+
 class TestRestartFileShapeValidation(unittest.TestCase):
     """
     A restart file must match the configured column discretization.

@@ -263,7 +263,15 @@ def _main_impl():
     if ebfm_comm.size > 1 and not grid["is_partitioned"]:
         logger.info(f"Rank 0 writes the output of all {ebfm_comm.size} ranks.")
 
-    OUT, IN, OUTFILE = INIT.init_initial_conditions(C, grid, io, time, column, init_with_restart_file=args.restart_init)
+    OUT, IN, OUTFILE = INIT.init_initial_conditions(
+        C,
+        grid,
+        io,
+        time,
+        column,
+        init_with_restart_file=args.restart_init,
+        restore_elevation_from_restart=coupler.has_coupling_to("elmer_ice"),
+    )
 
     coupler.setup(grid, time_config)
 
