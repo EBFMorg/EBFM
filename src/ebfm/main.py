@@ -292,6 +292,21 @@ def _main_impl():
 
         logger.info(f'Time step {t + 1} of {time["tn"]} (dt = {time["dt"]} days)')
 
+        if coupler.has_coupling_to("dummy"):
+            logger.debug("Coupling to Dummy component enabled, performing data exchange...")
+            dummy = coupler.get_component("dummy")
+            logger.info("Data exchange with Dummy component")
+            logger.debug("Started...")
+            data_to_dummy = {}
+            data_from_dummy = dummy.exchange(data_to_dummy)
+            logger.debug(
+                f"Received data from dummy: {data_from_dummy['dummy_field']} "
+                f"(min: {min(data_from_dummy['dummy_field'])}, "
+                f"max: {max(data_from_dummy['dummy_field'])})"
+            )
+        else:
+            logger.debug("No coupling to Dummy component, skipping data exchange.")
+
         # Cache GHF conductance to make it publicly available
         OUT["ghf_k"], OUT["ghf_cond"], OUT["hcap_sub"] = LOOP_EBM_GHF.conductance(OUT)
 

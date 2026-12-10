@@ -69,6 +69,7 @@ def _bare_yac_coupler(component_names: list[str]) -> tuple["YACCoupler", dict[st
     coupler.interface = None
     coupler.component = None
     coupler.cell_centers = None
+    coupler.cell_corners = None
     coupler._fields = FieldSet()
     coupler._field_definitions = FieldSet()
     coupler._grid = None
@@ -250,6 +251,7 @@ class TestCouplerChecksReceivedData(unittest.TestCase):
         component_name="ebfm",
         couple_to_icon_atmo=True,
         couple_to_icon_land=False,
+        couple_to_dummy=False,
         couple_to_elmer_ice=False,
         fake_coupling=True,
         field_validation_level=FieldValidationLevel("FATAL"),
@@ -421,6 +423,7 @@ class TestIconLandSurfaceTemperatureRange(unittest.TestCase):
         component_name="ebfm",
         couple_to_icon_atmo=False,
         couple_to_icon_land=True,
+        couple_to_dummy=False,
         couple_to_elmer_ice=False,
         fake_coupling=True,
         field_validation_level=FieldValidationLevel("FATAL"),

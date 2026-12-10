@@ -98,6 +98,12 @@ def add_coupling_arguments(parser: ArgumentParser) -> None:
     )
 
     coupling_group.add_argument(
+        "--couple-to-dummy",
+        action="store_true",
+        help="Enable coupling with dummy component via YAC",
+    )
+
+    coupling_group.add_argument(
         "--coupler-config",
         type=Path,
         help="Path to the coupling configuration file (YAC coupler_config.yaml).",
@@ -147,6 +153,9 @@ def extract_active_coupling_features(args: Namespace) -> list[str]:
 
     if args.couple_to_icon_land:
         active_coupling_args.append("--couple-to-icon-land")
+
+    if args.couple_to_dummy:
+        active_coupling_args.append("--couple-to-dummy")
 
     if args.coupler_config:
         active_coupling_args.append("--coupler-config")
