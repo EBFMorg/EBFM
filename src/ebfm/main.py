@@ -292,6 +292,7 @@ def _main_impl():
         restart_init_geometry=(
             None if args.restart_init_geometry is None else RestartGeometry(args.restart_init_geometry)
         ),
+        comm=ebfm_comm,
     )
 
     coupler.setup(grid, time_config)

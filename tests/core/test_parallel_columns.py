@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """Columns distributed over several MPI ranks are held by exactly one rank each, gathered on one rank or redistributed
-in column id order, written to a restart file, and reduced over all ranks."""
+in column id order, written to and read from a restart file, and reduced over all ranks."""
 
 import importlib.util
 import os
@@ -68,6 +68,15 @@ def test_redistribution_to_contiguous_chunks_on_three_ranks():
 @requires_mpirun
 def test_restart_file_written_on_three_ranks(tmp_path):
     result = _mpirun(3, "write_restart_file.py", str(tmp_path / "restart.nc"))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    for rank in range(3):
+        assert f"rank {rank}: ok" in result.stdout, result.stdout + result.stderr
+
+
+@requires_mpirun
+def test_restart_file_read_on_three_ranks(tmp_path):
+    result = _mpirun(3, "read_restart_file.py", str(tmp_path / "restart.nc"))
 
     assert result.returncode == 0, result.stdout + result.stderr
     for rank in range(3):

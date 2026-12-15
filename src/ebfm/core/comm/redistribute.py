@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 """Move the columns of the ranks of EBFM's communicator from the partitioning of the grid to contiguous chunks of the
-columns ordered by id, e.g. for writing a file of the whole domain in parallel."""
+columns ordered by id and back, e.g. for writing and reading a file of the whole domain in parallel."""
 
 import numpy as np
 from numpy.typing import NDArray
@@ -13,7 +13,7 @@ from ebfm.core.comm import Comm
 
 class ContiguousRedistribution:
     """
-    Redistributes per-column arrays from the columns each rank computes to contiguous chunks of all columns.
+    Redistributes per-column arrays from the columns each rank computes to contiguous chunks of all columns, and back.
 
     Before, every rank holds the columns of its partition, scattered over the range of column ids. After, rank r holds
     the columns of a contiguous range of ids, ordered by id, which are the rows `rows` of the columns of all ranks
@@ -61,7 +61,7 @@ class ContiguousRedistribution:
         self._send_counts = np.bincount(destinations, minlength=comm.size)
         self._recv_counts = np.array(comm.alltoall(self._send_counts.tolist()), dtype=np.int64)
 
-        received_ids = self._alltoallv(column_ids[self._send_order])
+        received_ids = self._alltoallv(column_ids[self._send_order], self._send_counts, self._recv_counts)
         self._recv_order = np.argsort(received_ids, kind="stable")
         self.column_ids = received_ids[self._recv_order]
 
@@ -82,15 +82,33 @@ class ContiguousRedistribution:
         assert (
             local.shape[0] == self.n_local_columns
         ), f"Expected one row per column ({self.n_local_columns}), got an array of shape {local.shape}."
-        return self._alltoallv(local[self._send_order])[self._recv_order]
+        return self._alltoallv(local[self._send_order], self._send_counts, self._recv_counts)[self._recv_order]
 
-    def _alltoallv(self, send: NDArray) -> NDArray:
-        """Send the rows of send to the ranks by self._send_counts, and receive the rows of self._recv_counts."""
+    def redistribute_back(self, chunk: NDArray) -> NDArray:
+        """
+        Move a per-column array from this rank's chunk to its columns, the inverse of redistribute.
+
+        @param[in] chunk array whose first axis runs over the columns of this rank's chunk, ordered by id
+
+        @returns the array for this rank's columns, in the order of its column ids
+        """
+        assert chunk.shape[0] == len(
+            self.column_ids
+        ), f"Expected one row per column of the chunk ({len(self.column_ids)}), got an array of shape {chunk.shape}."
+        send = np.empty_like(chunk)
+        send[self._recv_order] = chunk
+        received = self._alltoallv(send, self._recv_counts, self._send_counts)
+        local = np.empty_like(received)
+        local[self._send_order] = received
+        return local
+
+    def _alltoallv(self, send: NDArray, send_rows: NDArray, recv_rows: NDArray) -> NDArray:
+        """Send send_rows[r] rows of send to every rank r, in rank order, and receive recv_rows[r] rows from it."""
         send = np.ascontiguousarray(send)
         values_per_row = int(np.prod(send.shape[1:]))
-        recv = np.empty((int(self._recv_counts.sum()), *send.shape[1:]), dtype=send.dtype)
-        send_counts = self._send_counts * values_per_row
-        recv_counts = self._recv_counts * values_per_row
+        recv = np.empty((int(recv_rows.sum()), *send.shape[1:]), dtype=send.dtype)
+        send_counts = send_rows * values_per_row
+        recv_counts = recv_rows * values_per_row
         self.comm.Alltoallv(
             [send, (send_counts, np.cumsum(send_counts) - send_counts)],
             [recv, (recv_counts, np.cumsum(recv_counts) - recv_counts)],

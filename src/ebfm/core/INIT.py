@@ -25,6 +25,7 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
+from .comm import Comm, defaultComm
 from .restart import RestartGeometry, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
@@ -569,6 +570,7 @@ def init_initial_conditions(
     column: ColumnDiscretizationConfig,
     init_with_restart_file: bool,
     restart_init_geometry: RestartGeometry | None = None,
+    comm: Comm = defaultComm,
 ):
     """
     Sets the model's initial conditions at the start of the simulation.
@@ -584,6 +586,7 @@ def init_initial_conditions(
             resumes on: those of the restart file, i.e. grid["mask"] = OUT["mask"] and
             grid["z"] = OUT["surface_elevation"], or those of the mesh. Needed only if the two differ, e.g. after a
             run coupled to Elmer/Ice.
+        comm (Comm): Communicator of the ranks that hold the grid.
 
     Returns:
         OUT (dict): Dictionary containing model outputs initialized with default or restart file values.
@@ -608,7 +611,7 @@ def init_initial_conditions(
     if init_with_restart_file:
         logger.info(f"Initialize from restart file: {io['bootfilein']}...")
 
-        OUT = read_restart_file(io["bootfilein"], nl, grid)
+        OUT = read_restart_file(io["bootfilein"], nl, grid, comm)
 
         OUT["timelastsnow"] = num2date(
             OUT["timelastsnow_netCDF"],

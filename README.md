@@ -427,8 +427,9 @@ the build does not use another `nc-config` on `PATH`, e.g. that of a serial
 netCDF-C. If the build picks up a serial HDF5, also set `HDF5_DIR` to the
 parallel HDF5 that netCDF-C was built with.
 
-Reading a restart file needs no parallel support: every rank reads the rows of
-its own columns.
+Reading a restart file needs no parallel support: every rank reads a contiguous
+chunk of the rows, and the ranks then exchange them so that each holds the rows
+of its own columns.
 
 ### Performance and Profiling Runs
 

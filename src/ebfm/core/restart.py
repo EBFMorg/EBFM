@@ -10,8 +10,8 @@ drift apart.
 A restart file holds the columns of the whole domain, ordered by their global ids, and these ids in the variable
 `column_id`, by which a run matches its rows to its columns. It does not depend on the number of MPI ranks or the
 partitioning of the run that wrote it: on several ranks, all ranks write the file together if the netCDF library has
-parallel support, and otherwise rank 0 gathers the columns of all ranks and writes it. Every rank reads the rows of its
-own columns.
+parallel support, and otherwise rank 0 gathers the columns of all ranks and writes it. Every rank reads a
+contiguous chunk of the rows, and the ranks exchange them so that each holds the rows of its own columns.
 """
 
 from enum import Enum
@@ -19,6 +19,9 @@ from pathlib import Path
 
 import numpy as np
 from netCDF4 import Dataset
+
+from .comm import Comm, defaultComm
+from .comm.redistribute import ContiguousRedistribution
 
 
 class RestartGeometry(Enum):
@@ -164,17 +167,21 @@ def validate_all_variables_present(var_names, source: Path) -> None:
         raise ValueError(f"Restart file {source} is missing the required variable(s): {', '.join(missing)}.")
 
 
-def read_restart_file(path: Path, nl: int, grid) -> dict:
+def read_restart_file(path: Path, nl: int, grid, comm: Comm = defaultComm) -> dict:
     """
     Read the rows of this rank's columns from a restart file.
 
-    The rows are matched to the columns by the `column_id` variable. A rank may hold only some of the columns of the
+    The rows are matched to the columns by the `column_id` variable. The grid may hold only some of the columns of the
     file.
+
+    Collective over comm. On several ranks, every rank reads the rows of a contiguous chunk of the columns ordered by
+    id, so that the ranks together read the file once, even if the ids of a rank's columns are scattered.
 
     Parameters:
         path (Path): Restart file to read
         nl (int): Number of layers per column
         grid (dict): This rank's part of the grid
+        comm (Comm): Communicator of the ranks that hold the grid
 
     Returns:
         dict: every variable of the file except `column_id`, with the rows of this rank's columns
@@ -183,6 +190,10 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
         ValueError: if the file does not match the columns
     """
     column_ids = np.asarray(grid["column_id"])
+    redistribution = ContiguousRedistribution(comm, column_ids) if comm.size > 1 else None
+    if redistribution is not None:
+        column_ids = redistribution.column_ids
+
     with Dataset(path, "r") as ncfile:
         if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
             format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)
@@ -195,7 +206,7 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
         n_file_columns = len(file_column_ids)
         rows = _rows_by_column_id(file_column_ids, column_ids, path)
 
-        # Read the range of rows that holds this rank's columns, which are often contiguous in the file
+        # Read the range of rows that holds the columns. A chunk has gaps only where the grid lacks columns of the file.
         first, last = (rows.min(), rows.max() + 1) if len(rows) else (0, 0)
         variables = {}
         for var_name, var in ncfile.variables.items():
@@ -206,7 +217,10 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
                 # A variable without dimensions becomes a Python scalar
                 variables[var_name] = _values(ncfile, var_name, path).item()
             else:
-                variables[var_name] = _values(ncfile, var_name, path, slice(first, last))[rows - first]
+                values = _values(ncfile, var_name, path, slice(first, last))[rows - first]
+                if redistribution is not None:
+                    values = redistribution.redistribute_back(values)
+                variables[var_name] = values
     return variables
 
 
