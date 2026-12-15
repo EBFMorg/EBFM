@@ -26,11 +26,12 @@ from ebfm.core.cli import (
     resolve_numba_threads,
     validate_shading_coupling_compat,
     validate_grid_parallel_compat,
-    validate_use_part_parallel_compat,
     validate_forcing_parallel_compat,
+    validate_partition_count,
     validate_restart_parallel_compat,
     validate_shading_parallel_compat,
     validate_output_frequency_time_step_compat,
+    resolve_partitioning,
 )
 
 import ebfm.coupling
@@ -193,12 +194,8 @@ def _main_impl():
 
     forcing_config = ForcingConfig(coupling_config, args)
 
-    # Ensure --use-part is only used in runs on a single rank.
-    validate_use_part_parallel_compat(args, ebfm_comm)
-
-    if not hasattr(args, "use_part"):
-        # If not provided via command line option --use-part, set to rank + 1 (assuming partition IDs start at 1).
-        args.use_part = ebfm_comm.rank + 1
+    # On several ranks, an Elmer mesh is read from its partitioning with one partition per rank
+    resolve_partitioning(args, ebfm_comm, logger)
 
     # Numba is opt-in: only activate when --with-numba is explicitly passed.
     if args.with_numba:
@@ -230,8 +227,11 @@ def _main_impl():
     # See https://github.com/EBFMorg/EBFM/issues/11 for details.
     validate_shading_coupling_compat(grid_config, coupling_config)
 
-    # Ensure a run on several ranks uses a partitioned mesh.
+    # Ensure a run on several ranks uses a grid that runs there.
     validate_grid_parallel_compat(grid_config, ebfm_comm)
+
+    # Each rank computes exactly one partition of a partitioned mesh
+    validate_partition_count(grid_config, ebfm_comm)
 
     # Ensure forcing files are only read in runs on a single rank.
     validate_forcing_parallel_compat(args, ebfm_comm)

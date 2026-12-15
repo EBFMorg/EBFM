@@ -191,43 +191,28 @@ path/to/your/elmer/MESH/
 └── mesh.nodes
 ```
 
-The option `--is-partitioned-elmer-mesh` will tell EBFM that the provided Elmer
-mesh is a partitioned mesh. A partitioned mesh file follows the structure:
+On N MPI ranks, EBFM expects a partitioning of the mesh into N partitions at
+`MESH/partitioning.N`, e.g. as ElmerGrid writes it, or it will raise an error.
+The option `--create-partitioning` tells EBFM to create its own partitioning
+there in a preprocessing step if necessary (see
+[Running on several MPI ranks](#running-on-several-mpi-ranks)). A partitioned
+mesh follows the structure:
 
 ```
-path/to/your/elmer/mesh
-    └── MESH
-        ├── mesh.boundary
-        ├── mesh.elements
-        ├── mesh.header
-        ├── mesh.nodes
-        └── partitioning.128
-            ├── part.1.boundary
-            ├── part.1.elements
-            ├── part.1.header
-            ├── part.1.nodes
-            ...
-            ├── part.128.boundary
-            ├── part.128.elements
-            ├── part.128.header
-            └── part.128.nodes
+path/to/your/elmer/MESH/
+├── mesh.boundary
+├── mesh.elements
+├── mesh.header
+├── mesh.nodes
+└── partitioning.4
+    ├── part.1.elements
+    ├── part.1.header
+    ├── part.1.nodes
+    ...
+    ├── part.4.elements
+    ├── part.4.header
+    └── part.4.nodes
 ```
-
-Usage example for partitioned mesh:
-
-```sh
-ebfm --elmer-mesh examples/greenland_mesh_v0/MESH/partitioning.128/ --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --is-partitioned-elmer-mesh --use-part 42 --elmer-mesh-crs-epsg 3413
-```
-
-On several MPI ranks, `--use-part` is not allowed: rank i computes the partition i + 1, e.g. the partitions 1 to 4 with:
-
-```sh
-mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH/partitioning.128/ --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --is-partitioned-elmer-mesh --elmer-mesh-crs-epsg 3413
-```
-
-Besides a partitioned mesh, only a MATLAB grid runs on several MPI ranks (see [Running on several MPI ranks](#running-on-several-mpi-ranks)).
-
-Note: The partitioned mesh is not included in this repository. To create one, see [Partitioning a grid](#partitioning-a-grid).
 
 ### Getting the example data
 
@@ -279,13 +264,16 @@ writes it to another directory than the default.
 * `python -m ebfm.grid.elmer.partitioning MESH N` writes the partitioning of the
   Elmer mesh `MESH` to `MESH/partitioning.N`, in the format of ElmerGrid:
   `part.<i>.header`, `part.<i>.nodes` and `part.<i>.elements` for i = 1 to N.
-  EBFM runs on it like on a partitioned mesh written by ElmerGrid (see
-  [Mesh data](#mesh-data)):
+  EBFM on N ranks runs on it like on a partitioning written by ElmerGrid (see
+  [Running on several MPI ranks](#running-on-several-mpi-ranks)):
 
   ```sh
   python -m ebfm.grid.elmer.partitioning examples/greenland_mesh_v0/MESH 4
-  mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH/partitioning.4/ --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --is-partitioned-elmer-mesh --elmer-mesh-crs-epsg 3413
+  mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --elmer-mesh-crs-epsg 3413
   ```
+
+  `--create-partitioning` runs this module from EBFM if the partitioning does
+  not exist yet.
 
   The partitions carry no boundary or shared-node files, so Elmer/Ice cannot
   run on them.
@@ -327,18 +315,27 @@ EBFM matches the rows of the file to the columns of its grid by these ids and st
 
 ### Running on several MPI ranks
 
-EBFM splits a MATLAB grid over the MPI ranks of a run (requires `pip install 'ebfm[mpi]'`):
+EBFM runs on several MPI ranks with a MATLAB grid or an Elmer mesh (requires `pip install 'ebfm[mpi]'`):
 
 ```sh
 mpirun -np 4 ebfm --matlab-mesh examples/dem_and_mask.mat --no-shading
+mpirun -np 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --elmer-mesh-crs-epsg 3413 --create-partitioning
 ```
 
-* Each rank computes a contiguous block of the columns, the first block on rank 0.
-* Rank 0 writes the output file and `--dump-reference` for all ranks. They are
-  identical to those of a run on a single rank.
+* EBFM splits a MATLAB grid over the ranks: each rank computes a contiguous
+  block of the columns, the first block on rank 0. Rank 0 writes the output
+  file and `--dump-reference` for all ranks. They are identical to those of a
+  run on a single rank.
+* On N ranks, EBFM reads an Elmer mesh `MESH` from its partitioning into N
+  partitions, `MESH/partitioning.N`, rank i the partition i + 1 (see
+  [Mesh data](#mesh-data)). `--create-partitioning` creates it if it does not
+  exist, by splitting the mesh into N contiguous blocks of elements (see
+  [Partitioning a grid](#partitioning-a-grid)). A partitioning with a number
+  of partitions other than N is rejected with an error. On several ranks, an
+  Elmer mesh needs `--netcdf-dem-mesh`. EBFM writes no output file and no
+  restart file for it.
 * Not supported on several ranks, and rejected with an error: shading,
-  `--forcing-dir`, `--restart-dir`/`--restart-init`, and grids other than a
-  MATLAB grid or a partitioned Elmer mesh.
+  `--forcing-dir`, `--restart-dir`/`--restart-init`, and a NetCDF grid.
 
 ### Performance and Profiling Runs
 
@@ -378,16 +375,20 @@ be run in a MPMD (multiple process multiple data) run.
 Follow the install instructions from above and run the example command for a coupled simulation with Elmer/Ice and ICON:
 
 ```sh
-mpirun -np 1 ebfm \
-  --elmer-mesh $MESHES/greenland_mesh_v0/MESH/partitioning.128/ \
+mpirun -np 4 ebfm \
+  --elmer-mesh $MESHES/greenland_mesh_v0/MESH --create-partitioning \
   --netcdf-dem-mesh $DATA/BedMachineGreenland-v5.nc \
-  --is-partitioned-elmer-mesh --use-part 1 \
   --coupler-config $CPL_CONFIG --couple-to-elmer-ice --couple-to-icon-atmo \
   : \
-  -np 1 $ELMER_ROOT/src/elmer_dummy_f.x $MESHES/greenland_mesh_v0/MESH/partitioning.128 1 $CPL_CONFIG \
+  -np 2 $ELMER_ROOT/src/elmer_dummy_f.x $MESHES/greenland_mesh_v0/MESH/partitioning.128 128 $CPL_CONFIG \
   : \
   -np 1 $ICON_ROOT/src/icon_dummy.x $MESHES/icon_grid_0054_R02B08_G.nc $DATA/mbe3064_atm_elmer_monmean_1979.nc $DATA/varlist_elmerfile
 ```
+
+The components do not need the same partitioning of the mesh, since YAC matches
+the cells by their global ids: here EBFM runs on 4 ranks on
+`MESH/partitioning.4`, which it creates if needed, and the Elmer/Ice dummy on 2
+ranks on the 128 partitions of `MESH/partitioning.128`, 64 per rank.
 
 Be aware that the command above requires setting a few environment variables.
 Assuming your project is structured following [this repository](https://gitlab.dkrz.de/TerraDT/ebfm_dummy),

@@ -27,7 +27,8 @@ class GridConfig:
     is_partitioned: bool  # Whether the grid is partitioned
     is_unstructured: bool  # Whether the grid is unstructured
     partition_id: int | None  # Partition ID (only relevant if is_partitioned is True or num_partitions > 1)
-    # Number of blocks EBFM splits the columns of a MATLAB grid into, one per MPI rank; 1 for a grid that is not split
+    # Number of partitions of an Elmer mesh or of blocks EBFM splits the columns of a MATLAB grid into, one per MPI
+    # rank; 1 for a grid that is neither partitioned nor split
     num_partitions: int
     elmer_mesh_crs_epsg: int  # EPSG code of Elmer mesh coordinates
     use_shading: bool  # Whether to use shading for the grid
@@ -52,7 +53,8 @@ class GridConfig:
         """
         Initialize grid configuration from command line arguments.
 
-        @param[in] args command line arguments
+        @param[in] args command line arguments, with args.partitioning and args.partition_id set by
+                        cli.resolve_partitioning
         @param[in] num_ranks number of MPI ranks, over which a MATLAB grid is split
         @param[in] rank MPI rank of this process, which computes the block rank + 1 of a split grid
         """
@@ -69,7 +71,8 @@ class GridConfig:
 
         self.elmer_mesh_crs_epsg = args.elmer_mesh_crs_epsg
 
-        self.is_partitioned = args.is_partitioned_elmer_mesh
+        partitioning = getattr(args, "partitioning", None)
+        self.is_partitioned = partitioning is not None
         self.dem_file = None
         self.partition_id = None
         self.num_partitions = 1
@@ -82,9 +85,10 @@ class GridConfig:
             assert (
                 args.netcdf_dem_mesh
             ), "Internal error: partitioned grid configuration requires NetCDF DEM mesh input."
-            logger.info("Using partitioned grid...")
-            self.partition_id = args.use_part
-            logger.info(f"{self.partition_id=}")
+            self.partition_id = args.partition_id
+            # The partitioning holds the files of the partitions of the mesh, part.<i>.*
+            self.num_partitions = len(list(Path(partitioning).glob("part.*.header")))
+            logger.info(f"Using partition {self.partition_id} of {self.num_partitions}...")
         else:
             logger.info("Using non-partitioned grid...")
 
@@ -99,7 +103,7 @@ class GridConfig:
             self.is_unstructured = False
         elif args.netcdf_dem_mesh and elmer_mesh:
             self.grid_type = GridInputType.CUSTOM
-            self.mesh_file = elmer_mesh
+            self.mesh_file = partitioning if self.is_partitioned else elmer_mesh
             self.dem_file = args.netcdf_dem_mesh
             self.is_unstructured = True
         elif args.netcdf_dem_mesh_unstructured and elmer_mesh:

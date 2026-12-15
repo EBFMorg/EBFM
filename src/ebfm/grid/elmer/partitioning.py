@@ -2,19 +2,21 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Split an Elmer mesh into partitions in the file layout of ElmerGrid.
+"""Split an Elmer mesh into partitions that EBFM can run on, one MPI rank per partition.
 
 Writes <mesh_dir>/partitioning.<n>/part.<i>.{header,nodes,elements} for i = 1..n. Partition i holds the i-th of n
 contiguous blocks of the elements, in the order of mesh.elements, and the nodes its elements use. Node and element
 lines are copied unchanged, so the partitions carry exactly the coordinates of the whole mesh.
 
-EBFM runs on such a partitioning like on one written by ElmerGrid, one partition per MPI rank:
+On n MPI ranks, EBFM runs on <mesh_dir>/partitioning.<n> when given --elmer-mesh <mesh_dir>, and creates it with this
+module if it is missing and --create-partitioning is given. To create it beforehand:
 
     python -m ebfm.grid.elmer.partitioning MESH 4
-    mpirun -np 4 ebfm --elmer-mesh MESH/partitioning.4 --is-partitioned-elmer-mesh --netcdf-dem-mesh DEM ...
+    mpirun -np 4 ebfm --elmer-mesh MESH --netcdf-dem-mesh DEM ...
 
-The partitions carry no boundary or shared-node files, so Elmer/Ice cannot run on them. ElmerGrid writes to the same
-directory, so write to another one with --output if Elmer/Ice runs on n partitions of the same mesh directory.
+The partitions carry no boundary or shared-node files, so Elmer/Ice cannot run on them. EBFM and Elmer/Ice may run on
+different partitionings, but they look for them in the same place: if both run on N ranks with one mesh directory,
+partition the mesh with ElmerGrid instead.
 """
 
 import argparse
