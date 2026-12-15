@@ -5,7 +5,7 @@
 import os
 import numpy as np
 from pyproj import Transformer
-from netCDF4 import Dataset, num2date
+from netCDF4 import num2date
 
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -25,13 +25,7 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
-from .restart import (
-    FORMAT_VERSION_ATTRIBUTE,
-    FORMAT_VERSION_WITHOUT_ATTRIBUTE,
-    validate_all_variables_present,
-    validate_format_version,
-    validate_variable_shape,
-)
+from .restart import read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -584,7 +578,7 @@ def init_initial_conditions(
         OUTFILE (dict): Placeholder dictionary for output file management.
 
     Raises:
-        ValueError: if a restart file holds an array that does not match the configured `(gpsum, nl)`.
+        ValueError: if a restart file lacks a column of the grid or does not match the configured `nl`.
     """
 
     OUT = {}  # Dictionary to hold model output variables
@@ -600,41 +594,7 @@ def init_initial_conditions(
     if init_with_restart_file:
         logger.info(f"Initialize from restart file: {io['bootfilein']}...")
 
-        # Open the NetCDF file
-        with Dataset(io["bootfilein"], "r") as ncfile:
-            if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
-                format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)
-            else:
-                format_version = FORMAT_VERSION_WITHOUT_ATTRIBUTE
-            validate_format_version(format_version, io["bootfilein"])
-            validate_all_variables_present(ncfile.variables, io["bootfilein"])
-            # Iterate through all variables in the file
-            for var_name in ncfile.variables:
-                # Read the variable data. netCDF4 returns a numpy.ma.MaskedArray
-                # here whenever the variable defines a fill value, regardless of
-                # whether any missing values are actually present.
-                var_data = ncfile.variables[var_name][:]
-                # Restart files are expected to be fully populated. Mixing masked
-                # arrays into the simulation state is unsafe: numpy's masked-array
-                # ufuncs silently ignore `where=` when combining masks (only the
-                # data respects `where`), so masks can leak into cells they
-                # should not and snowball across timesteps. Verify the assumption
-                # holds, then drop down to a plain ndarray.
-                assert not np.ma.is_masked(var_data), (
-                    f"Restart variable '{var_name}' in {io['bootfilein']} contains missing values, "
-                    "which is not supported."
-                )
-                if isinstance(var_data, np.ma.MaskedArray):
-                    var_data = var_data.data
-
-                # Perform consistency checks
-                validate_variable_shape(var_name, var_data.shape, gpsum, nl, io["bootfilein"])
-
-                # If a variable has no dimensions (scalar), convert it to a Python scalar
-                if var_data.shape == ():  # Scalar variable
-                    var_data = var_data.item()
-                # Save the variable data to the dictionary
-                OUT[var_name] = var_data
+        OUT = read_restart_file(io["bootfilein"], nl, grid)
 
         OUT["timelastsnow"] = num2date(
             OUT["timelastsnow_netCDF"],

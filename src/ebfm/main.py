@@ -421,7 +421,7 @@ def _main_impl():
             # IN['dhdx'] = data_from_elmer('dhdx')
             # IN['dhdy'] = data_from_elmer('dhdy')
 
-        # Needed by FINAL_create_restart_file.main(OUT, io). The grid carries the elevation of the current
+        # Needed by FINAL_create_restart_file.main. The grid carries the elevation of the current
         # time step, whether it was read during initialization or received from Elmer/Ice just above.
         OUT["x"] = grid["x"]
         OUT["y"] = grid["y"]
@@ -437,7 +437,7 @@ def _main_impl():
     # Write restart file
     # TODO: should be supported for all cases to avoid case distinction here
     if not grid["is_partitioned"]:
-        FINAL_create_restart_file.main(OUT, io, args.restart_dir)
+        FINAL_create_restart_file.main(OUT, io, grid["column_id"])
     else:
         logger.warning("Skipping writing of restart file for partitioned runs.")
 

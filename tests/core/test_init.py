@@ -24,6 +24,7 @@ from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
 from ebfm.core.config.grid import GridConfig
 from ebfm.core.config.time import TimeConfig
 from ebfm.core.restart import (
+    COLUMN_ID_VARIABLE,
     FORMAT_VERSION_ATTRIBUTE,
     PER_COLUMN_VARIABLES,
     PER_LAYER_VARIABLES,
@@ -49,7 +50,7 @@ def _make_grid(number_of_columns: int = GPSUM) -> dict:
     `init_initial_conditions` derives the column count from the grid via
     `ebfm.core.grid.number_of_columns`, so the mask is what sets it.
     """
-    return {"mask": np.ones(number_of_columns, dtype=bool)}
+    return {"mask": np.ones(number_of_columns, dtype=bool), "column_id": np.arange(number_of_columns)}
 
 
 def _build_out_dict() -> dict:
@@ -73,7 +74,7 @@ def _build_out_dict() -> dict:
 
 def _write_restart_file(path: Path, with_missing_value: bool = False) -> None:
     io = {"writebootfile": True, "bootfileout": path}
-    write_restart_file(_build_out_dict(), io, restartdir=path.parent)
+    write_restart_file(_build_out_dict(), io, np.arange(GPSUM))
 
     if with_missing_value:
         # Restart files produced by EBFM are always fully populated. To
@@ -163,7 +164,7 @@ class TestRestoreElevationFromRestart(unittest.TestCase):
         write_restart_file(
             out,
             {"writebootfile": True, "bootfileout": self.bootfile},
-            restartdir=self.bootfile.parent,
+            np.arange(GPSUM),
         )
 
     def tearDown(self):
@@ -244,20 +245,11 @@ class TestRestartFileShapeValidation(unittest.TestCase):
                         self.C, _make_grid(), self.io, self.time, column, init_with_restart_file=True
                     )
 
-    def test_restart_file_with_wrong_column_count_is_rejected(self):
-        # A single column is included as the extreme case: it is the one where the per-layer arrays
-        # would broadcast against the configured `(gpsum, nl)` rather than fail to align.
-        for number_of_columns in (1, GPSUM - 1, GPSUM + 1):
-            with self.subTest(number_of_columns=number_of_columns):
-                with self.assertRaisesRegex(ValueError, r"'subZ'.*must have shape"):
-                    init_initial_conditions(
-                        self.C,
-                        _make_grid(number_of_columns),
-                        self.io,
-                        self.time,
-                        _make_column(),
-                        init_with_restart_file=True,
-                    )
+    def test_grid_with_a_column_the_file_lacks_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, r"holds no row for 1 of the 6 columns, e.g. for column id 5"):
+            init_initial_conditions(
+                self.C, _make_grid(GPSUM + 1), self.io, self.time, _make_column(), init_with_restart_file=True
+            )
 
     def test_restart_file_with_wrong_length_per_column_variable_is_rejected(self):
         # Every per-layer variable matches here, so only the per-column check can catch this.
@@ -287,7 +279,7 @@ class TestRestartFileShapeValidation(unittest.TestCase):
         bootfile = Path(self.tmpdir.name) / f"restart_test_{name}.nc"
         out = _build_out_dict()
         out.update(overrides)
-        write_restart_file(out, {"writebootfile": True, "bootfileout": bootfile}, restartdir=bootfile.parent)
+        write_restart_file(out, {"writebootfile": True, "bootfileout": bootfile}, np.arange(GPSUM))
         return bootfile
 
     def test_per_layer_variable_stored_per_column_is_rejected(self):
@@ -354,7 +346,7 @@ class TestRestartFileShapeValidation(unittest.TestCase):
             )
 
     def test_restart_file_with_a_scalar_variable_is_accepted(self):
-        # The writer stores scalars as 0-d variables, which carry no column or layer axis to check.
+        # A scalar is stored as a 0-d variable, which carries no column or layer axis to check.
         bootfile_scalar = Path(self.tmpdir.name) / "restart_test_scalar.nc"
         _write_restart_file(bootfile_scalar)
         with Dataset(bootfile_scalar, "r+") as ncfile:
@@ -420,6 +412,111 @@ class TestRestartFormatVersion(unittest.TestCase):
                     self._load()
 
 
+def copy_without_column_ids(path: Path, copy: Path) -> None:
+    """Copy a restart file without its column ids, as written before they existed."""
+    with Dataset(path) as source, Dataset(copy, "w") as target:
+        for name, dimension in source.dimensions.items():
+            if not name.startswith(COLUMN_ID_VARIABLE):
+                target.createDimension(name, len(dimension))
+        for name, variable in source.variables.items():
+            if name != COLUMN_ID_VARIABLE:
+                target.createVariable(name, variable.dtype, variable.dimensions)[:] = variable[:]
+
+
+class TestRestartColumnIds(unittest.TestCase):
+    """The rows of a restart file are matched to the columns of the grid by their ids."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
+        out = _build_out_dict()
+        out["Tsurf"] = 250.0 + np.arange(GPSUM)
+        write_restart_file(out, {"writebootfile": True, "bootfileout": self.bootfile}, np.arange(GPSUM))
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _load(self, bootfile, column_ids):
+        grid = {**_make_grid(), "column_id": column_ids}
+        OUT, _, _ = init_initial_conditions(
+            {"alb_ice": 0.5}, grid, {"bootfilein": bootfile}, {}, _make_column(), init_with_restart_file=True
+        )
+        return OUT
+
+    def test_writer_orders_the_rows_by_column_id(self):
+        # Elmer meshes hold their elements in file order, which need not be the order of their ids
+        bootfile = self.bootfile.with_name("unordered.nc")
+        out = _build_out_dict()
+        out["Tsurf"] = 250.0 + np.arange(GPSUM)
+        write_restart_file(out, {"writebootfile": True, "bootfileout": bootfile}, np.array([30, 10, 40, 20, 0]))
+
+        with Dataset(bootfile) as ncfile:
+            np.testing.assert_array_equal(ncfile.variables[COLUMN_ID_VARIABLE][:], [0, 10, 20, 30, 40])
+            np.testing.assert_array_equal(ncfile.variables["Tsurf"][:], 250.0 + np.array([4, 1, 3, 0, 2]))
+
+    def test_rows_follow_the_column_ids_of_the_grid(self):
+        OUT = self._load(self.bootfile, np.arange(GPSUM)[::-1])
+
+        np.testing.assert_array_equal(OUT["Tsurf"], 250.0 + np.arange(GPSUM)[::-1])
+        self.assertNotIn(COLUMN_ID_VARIABLE, OUT)
+
+    def test_unknown_column_id_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, r"holds no row for 1 of the 5 columns, e.g. for column id 99"):
+            self._load(self.bootfile, np.array([0, 1, 2, 3, 99]))
+
+    def test_file_without_column_ids_is_read_in_file_order(self):
+        bootfile = self.bootfile.with_name("without_column_ids.nc")
+        copy_without_column_ids(self.bootfile, bootfile)
+
+        OUT = self._load(bootfile, np.arange(GPSUM)[::-1])
+
+        np.testing.assert_array_equal(OUT["Tsurf"], 250.0 + np.arange(GPSUM))
+
+
+class TestRestartFileOfTheWholeDomain(unittest.TestCase):
+    """
+    A grid that holds only some of the columns of a restart file reads their rows, in the order of its column ids.
+    """
+
+    FILE_COLUMN_IDS = 10 + np.arange(GPSUM)
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
+        out = _build_out_dict()
+        out["Tsurf"] = 250.0 + np.arange(GPSUM)
+        out["subT"] = 250.0 + np.arange(GPSUM)[:, np.newaxis] + np.zeros(NL)
+        write_restart_file(out, {"writebootfile": True, "bootfileout": self.bootfile}, self.FILE_COLUMN_IDS)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _load(self, bootfile, column_ids):
+        grid = {**_make_grid(len(column_ids)), "column_id": np.asarray(column_ids)}
+        OUT, _, _ = init_initial_conditions(
+            {"alb_ice": 0.5}, grid, {"bootfilein": bootfile}, {}, _make_column(), init_with_restart_file=True
+        )
+        return OUT
+
+    def test_a_grid_reads_the_rows_of_its_columns(self):
+        subsets = {"contiguous": [11, 12, 13], "scattered": [14, 10], "single column": [12]}
+        for name, column_ids in subsets.items():
+            with self.subTest(name):
+                OUT = self._load(self.bootfile, column_ids)
+
+                rows = np.asarray(column_ids) - 10
+                np.testing.assert_array_equal(OUT["Tsurf"], 250.0 + rows)
+                np.testing.assert_array_equal(OUT["subT"][:, 0], 250.0 + rows)
+                self.assertEqual(OUT["subT"].shape, (len(column_ids), NL))
+
+    def test_file_without_column_ids_needs_exactly_its_columns(self):
+        bootfile = self.bootfile.with_name("without_column_ids.nc")
+        copy_without_column_ids(self.bootfile, bootfile)
+
+        with self.assertRaisesRegex(ValueError, r"'subZ' .* has shape \(5, 4\), but must have shape \(3, 4\)"):
+            self._load(bootfile, [10, 11, 12])
+
+
 class TestRestartVariableManifest(unittest.TestCase):
     """The writer and the loader must agree on what a restart file contains.
 
@@ -433,12 +530,12 @@ class TestRestartVariableManifest(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def test_writer_writes_exactly_the_manifest(self):
+    def test_writer_writes_exactly_the_manifest_and_the_column_ids(self):
         bootfile = Path(self.tmpdir.name) / "restart_test.nc"
         _write_restart_file(bootfile)
 
         with Dataset(bootfile) as ncfile:
-            self.assertEqual(set(ncfile.variables), set(RESTART_VARIABLES))
+            self.assertEqual(set(ncfile.variables), {*RESTART_VARIABLES, COLUMN_ID_VARIABLE})
 
     def test_writer_writes_each_group_at_its_own_shape(self):
         bootfile = Path(self.tmpdir.name) / "restart_test.nc"
