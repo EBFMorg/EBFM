@@ -19,6 +19,7 @@ from ebfm.core import (
 from ebfm.core import LOOP_write_to_file, FINAL_create_restart_file
 from ebfm.core.comm.gather import ColumnGather
 from ebfm.core.grid import validate_grid_distribution
+from ebfm.core.restart import has_parallel_netcdf
 from ebfm.core.config import CouplingConfig, GridConfig, TimeConfig, ForcingConfig, OutputConfig
 from ebfm.core.logger import Logger, setup_logging, log_levels_map, getLogger
 from ebfm.core.restart import RestartGeometry
@@ -31,7 +32,6 @@ from ebfm.core.cli import (
     validate_grid_parallel_compat,
     validate_forcing_parallel_compat,
     validate_partition_count,
-    validate_restart_parallel_compat,
     validate_shading_parallel_compat,
     validate_output_frequency_time_step_compat,
     resolve_partitioning,
@@ -241,9 +241,6 @@ def _main_impl():
     # Ensure forcing files are only read in runs on a single rank.
     validate_forcing_parallel_compat(args, ebfm_comm)
 
-    # Ensure restart files are only read and written in runs on a single rank.
-    validate_restart_parallel_compat(args, ebfm_comm)
-
     # Ensure shading routine is only used in runs on a single rank.
     validate_shading_parallel_compat(grid_config, ebfm_comm)
 
@@ -278,6 +275,12 @@ def _main_impl():
     column_gather = ColumnGather(ebfm_comm, grid["column_id"])
     if ebfm_comm.size > 1 and not grid["is_partitioned"]:
         logger.info(f"Rank 0 writes the output of all {ebfm_comm.size} ranks.")
+
+    if ebfm_comm.size > 1 and ebfm_comm.rank == 0 and io["writebootfile"] and not has_parallel_netcdf():
+        logger.warning(
+            "netCDF4 has no parallel support, so rank 0 gathers the columns of all ranks and writes the restart file "
+            "alone. Install netCDF4 built against a netCDF-C library with parallel support to write it from all ranks."
+        )
 
     OUT, IN, OUTFILE = INIT.init_initial_conditions(
         C,
@@ -454,11 +457,7 @@ def _main_impl():
             logger.warning("Skipping writing output to file for partitioned runs.")
 
     # Write restart file
-    # TODO: should be supported for all cases to avoid case distinction here
-    if not grid["is_partitioned"]:
-        FINAL_create_restart_file.main(OUT, io, grid["column_id"])
-    else:
-        logger.warning("Skipping writing of restart file for partitioned runs.")
+    FINAL_create_restart_file.main(OUT, io, ebfm_comm, grid["column_id"])
 
     logger.info("Time loop completed.")
 

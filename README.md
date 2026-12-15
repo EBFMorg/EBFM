@@ -365,7 +365,8 @@ EBFM only resumes from restart files of the format version it writes.
 Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.
 Restart files of format version 1 do not work with EBFM v0.10.0 or later.
 
-A restart file holds its columns ordered by their ids, which it stores in the variable `column_id`: the element ids of an Elmer mesh, or the flat indices of the grid cells of a MATLAB or NetCDF mesh.
+A restart file holds the columns of the whole grid, ordered by their ids, which it stores in the variable `column_id`: the element ids of an Elmer mesh, or the flat indices of the grid cells of a MATLAB or NetCDF mesh.
+It does not depend on the number of MPI ranks of the run that wrote it, so a run on any number of ranks can start from it (see [Restart files on several ranks](#restart-files-on-several-ranks)).
 EBFM matches the rows of the file to the columns of its grid by these ids and stops with an error if a column of the grid is missing from the file.
 
 ### Running on several MPI ranks
@@ -387,10 +388,47 @@ mpirun -np 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --netcdf-dem-mesh
   exist, by splitting the mesh into N contiguous blocks of elements (see
   [Partitioning a grid](#partitioning-a-grid)). A partitioning with a number
   of partitions other than N is rejected with an error. On several ranks, an
-  Elmer mesh needs `--netcdf-dem-mesh`. EBFM writes no output file and no
-  restart file for it.
+  Elmer mesh needs `--netcdf-dem-mesh`. EBFM writes no output file for it.
+* The ranks write one restart file of the whole grid, see
+  [Restart files on several ranks](#restart-files-on-several-ranks).
 * Not supported on several ranks, and rejected with an error: shading,
-  `--forcing-dir`, `--restart-dir`/`--restart-init`, and a NetCDF grid.
+  `--forcing-dir`, and a NetCDF grid.
+
+#### Restart files on several ranks
+
+How the ranks write the restart file depends on the netCDF4 Python package:
+
+* With parallel support, all ranks write the restart file together. They first
+  exchange their columns, so that each rank writes a contiguous chunk of the
+  rows of the file.
+* Without parallel support, rank 0 gathers the columns of all ranks and writes
+  the restart file alone. This needs the memory for the state of all columns
+  on rank 0 and makes the end of the run wait for rank 0. EBFM warns about
+  this at startup.
+
+The netCDF4 that pip installs has no parallel support. To check yours, run:
+
+```sh
+python -c "import netCDF4; print(netCDF4.__has_parallel4_support__)"
+```
+
+To build netCDF4 with parallel support, you need a netCDF-C library built
+with parallel support (`nc-config --has-parallel4` prints `yes`) and mpi4py
+installed (`pip install 'ebfm[mpi]'`). Set `NETCDF4_DIR` to the directory of
+that netCDF-C, which holds its `include` and `lib` directories, and run:
+
+```sh
+pip install Cython setuptools
+NETCDF4_DIR=/path/to/netcdf-c CC=mpicc pip install --no-build-isolation --no-binary netCDF4 --force-reinstall --no-deps netCDF4
+```
+
+`--no-build-isolation` lets the build find mpi4py. With `NETCDF4_DIR` set,
+the build does not use another `nc-config` on `PATH`, e.g. that of a serial
+netCDF-C. If the build picks up a serial HDF5, also set `HDF5_DIR` to the
+parallel HDF5 that netCDF-C was built with.
+
+Reading a restart file needs no parallel support: every rank reads the rows of
+its own columns.
 
 ### Performance and Profiling Runs
 

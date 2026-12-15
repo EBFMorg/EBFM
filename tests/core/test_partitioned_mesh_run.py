@@ -5,9 +5,9 @@
 """The results of EBFM on a partitioned Elmer mesh do not depend on the partitioning.
 
 A serial run on the whole mesh and a run on 3 MPI ranks, one partition each, must give equal --dump-reference
-snapshots. The mesh spans 70 degrees north, a bin boundary of the water vapour coefficient in LOOP_EBM_SWin, and its
-elevation rises non-linearly from south to north, so the partitions, latitude bands, differ in their latitude mean
-and in the lapse rate fitted over their own columns.
+snapshots and equal restart files. The mesh spans 70 degrees north, a bin boundary of the water vapour coefficient in
+LOOP_EBM_SWin, and its elevation rises non-linearly from south to north, so the partitions, latitude bands, differ
+in their latitude mean and in the lapse rate fitted over their own columns.
 """
 
 import importlib.util
@@ -116,6 +116,27 @@ def _run(workdir: Path, mesh_dir: Path, n_ranks: int, *args: str) -> dict[str, n
         return dict(reference)
 
 
+def _assert_same_variables(expected_file: Path, actual_file: Path) -> None:
+    """Every variable of expected_file is in actual_file, with the same values."""
+    with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
+        for name, var in expected.variables.items():
+            np.testing.assert_array_equal(actual[name][:], var[:], err_msg=name)
+
+
+def _assert_same_global_attributes(expected_file: Path, actual_file: Path) -> None:
+    """The two files have the same global attributes, e.g. the format version of a restart file."""
+    with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
+        assert {a: actual.getncattr(a) for a in actual.ncattrs()} == {
+            a: expected.getncattr(a) for a in expected.ncattrs()
+        }
+
+
+def _assert_same_references(actual: dict[str, np.ndarray], expected: dict[str, np.ndarray]) -> None:
+    assert sorted(actual) == sorted(expected)
+    for key in expected:
+        np.testing.assert_array_equal(actual[key], expected[key], err_msg=key)
+
+
 @requires_mpirun
 def test_partitioned_run_equals_serial_run(tmp_path):
     mesh_dir = tmp_path / "MESH"
@@ -125,9 +146,52 @@ def test_partitioned_run_equals_serial_run(tmp_path):
     serial = _run(tmp_path, mesh_dir, 1, "--output-dir", "serial")
     partitioned = _run(tmp_path, mesh_dir, N_PARTITIONS, "--output-dir", "partitioned")
 
-    # Set by the restart writer, which partitioned runs skip
-    del serial["timelastsnow_netCDF"]
+    _assert_same_references(partitioned, serial)
 
-    assert sorted(partitioned) == sorted(serial)
-    for key in serial:
-        np.testing.assert_array_equal(partitioned[key], serial[key], err_msg=key)
+
+@requires_mpirun
+def test_restart_files_of_partitioned_and_serial_runs(tmp_path):
+    """
+    A partitioned run writes the restart file of a serial run, and a run on either continues from the restart file of
+    the other.
+    """
+    mesh_dir = tmp_path / "MESH"
+    _write_mesh(mesh_dir)
+    _write_dem(tmp_path / "dem.nc")
+
+    _run(tmp_path, mesh_dir, 1, "--restart-dir", "serial", "--output-dir", "Output_serial")
+    _run(
+        tmp_path,
+        mesh_dir,
+        N_PARTITIONS,
+        "--restart-dir",
+        "partitioned",
+        "--output-dir",
+        "Output_partitioned",
+    )
+    (restart_file,) = (tmp_path / "serial").glob("restart_*.nc")
+    assert sorted(f.name for f in (tmp_path / "partitioned").iterdir()) == [restart_file.name]
+    _assert_same_variables(restart_file, tmp_path / "partitioned" / restart_file.name)
+    _assert_same_global_attributes(restart_file, tmp_path / "partitioned" / restart_file.name)
+
+    # Each continues from the restart file of the other
+    shutil.copytree(tmp_path / "serial", tmp_path / "from_serial")
+    shutil.copytree(tmp_path / "partitioned", tmp_path / "from_partitioned")
+
+    def second_leg(n_ranks: int, restart_dir: str) -> dict[str, np.ndarray]:
+        times = ["--start-time", "1979-07-01T12:00:00Z", "--end-time", "1979-07-02T00:00:00Z"]
+        restart = ["--restart-dir", str(tmp_path / restart_dir), "--restart-init"]
+        output = ["--output-dir", str(tmp_path / f"Output_{restart_dir}_2")]
+        return _run(tmp_path, mesh_dir, n_ranks, *times, *restart, *output)
+
+    serial = second_leg(1, "serial")
+    partitioned = second_leg(N_PARTITIONS, "partitioned")
+    from_serial = second_leg(N_PARTITIONS, "from_serial")
+    from_partitioned = second_leg(1, "from_partitioned")
+
+    _assert_same_references(partitioned, serial)
+    _assert_same_references(from_serial, serial)
+    _assert_same_references(from_partitioned, serial)
+
+    (written,) = [f for f in (tmp_path / "serial").glob("restart_*.nc") if f != restart_file]
+    _assert_same_variables(written, tmp_path / "partitioned" / written.name)

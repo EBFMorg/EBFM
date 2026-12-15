@@ -29,7 +29,6 @@ from ebfm.core.cli import (
     validate_grid_parallel_compat,
     validate_output_frequency_time_step_compat,
     validate_partition_count,
-    validate_restart_parallel_compat,
     validate_shading_parallel_compat,
     validate_shading_coupling_compat,
     resolve_partitioning,
@@ -542,44 +541,6 @@ class TestValidateForcingParallelCompat(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             self._validate(forcing_dir="forcing/", comm_size=4)
         self.assertEqual(ctx.exception.code, 2)
-
-
-class TestValidateRestartParallelCompat(unittest.TestCase):
-    """validate_restart_parallel_compat raises a CLI error when restart files are used in a run on several ranks."""
-
-    _RESTART_ARGS = {
-        "--restart-dir": ["--restart-dir", "restart/"],
-        "--restart-init": ["--restart-init"],
-        "--restart-dir --restart-init": ["--restart-dir", "restart/", "--restart-init"],
-    }
-
-    def setUp(self):
-        # Ensure _parser is set by running a valid parse first.
-        parse_cli_args(_MATLAB)
-
-    def _validate(self, restart_args, comm_size: int, base: list[str] = _MATLAB):
-        validate_restart_parallel_compat(_parse(*restart_args, base=base), MagicMock(size=comm_size))
-
-    def test_restart_on_single_rank_ok(self):
-        for name, restart_args in self._RESTART_ARGS.items():
-            with self.subTest(name):
-                self._validate(restart_args, comm_size=1)  # must not raise
-
-    def test_no_restart_on_several_ranks_ok(self):
-        self._validate([], comm_size=4)  # must not raise
-
-    def test_restart_on_several_ranks_rejected(self):
-        for name, restart_args in self._RESTART_ARGS.items():
-            with self.subTest(name), self.assertRaises(SystemExit) as ctx:
-                self._validate(restart_args, comm_size=4)
-            self.assertEqual(ctx.exception.code, 2)
-
-    def test_restart_on_several_ranks_rejected_for_elmer_mesh(self):
-        """An Elmer mesh runs on several ranks, but without restart files."""
-        for name, restart_args in self._RESTART_ARGS.items():
-            with self.subTest(name), self.assertRaises(SystemExit) as ctx:
-                self._validate(restart_args, comm_size=4, base=_ELMER + ["--netcdf-dem-mesh", "dem.nc"])
-            self.assertEqual(ctx.exception.code, 2)
 
 
 class TestValidatePartitionCount(unittest.TestCase):

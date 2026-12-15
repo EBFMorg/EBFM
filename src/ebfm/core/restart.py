@@ -7,8 +7,11 @@ Single source of truth for the state carried across a restart, shared by the wri
 (`FINAL_create_restart_file`) and the loader (`INIT.init_initial_conditions`) so the two cannot
 drift apart.
 
-A restart file holds its columns ordered by their ids, and these ids in the variable `column_id`, by which a run
-matches the rows of the file to the columns of its grid.
+A restart file holds the columns of the whole domain, ordered by their global ids, and these ids in the variable
+`column_id`, by which a run matches its rows to its columns. It does not depend on the number of MPI ranks or the
+partitioning of the run that wrote it: on several ranks, all ranks write the file together if the netCDF library has
+parallel support, and otherwise rank 0 gathers the columns of all ranks and writes it. Every rank reads the rows of its
+own columns.
 """
 
 from enum import Enum
@@ -54,6 +57,13 @@ RESTART_VARIABLES = PER_LAYER_VARIABLES + PER_COLUMN_VARIABLES
 FORMAT_VERSION_ATTRIBUTE = "restart_format_version"
 RESTART_FORMAT_VERSION = 3
 FORMAT_VERSION_WITHOUT_ATTRIBUTE = 1
+
+
+def has_parallel_netcdf() -> bool:
+    """Whether the netCDF library lets several MPI ranks write to one file of the format NETCDF4."""
+    import netCDF4
+
+    return bool(netCDF4.__has_parallel4_support__)
 
 
 def expected_shape(var_name: str, gpsum: int, nl: int) -> tuple[int, ...] | None:
@@ -156,18 +166,18 @@ def validate_all_variables_present(var_names, source: Path) -> None:
 
 def read_restart_file(path: Path, nl: int, grid) -> dict:
     """
-    Read the rows of the grid's columns from a restart file.
+    Read the rows of this rank's columns from a restart file.
 
-    The rows are matched to the columns by the `column_id` variable. The grid may hold only some of the columns of
-    the file.
+    The rows are matched to the columns by the `column_id` variable. A rank may hold only some of the columns of the
+    file.
 
     Parameters:
         path (Path): Restart file to read
         nl (int): Number of layers per column
-        grid (dict): Grid whose columns are read
+        grid (dict): This rank's part of the grid
 
     Returns:
-        dict: every variable of the file except `column_id`, with the rows of the grid's columns
+        dict: every variable of the file except `column_id`, with the rows of this rank's columns
 
     Raises:
         ValueError: if the file does not match the columns
@@ -185,7 +195,7 @@ def read_restart_file(path: Path, nl: int, grid) -> dict:
         n_file_columns = len(file_column_ids)
         rows = _rows_by_column_id(file_column_ids, column_ids, path)
 
-        # Read only the range of rows that holds the grid's columns
+        # Read the range of rows that holds this rank's columns, which are often contiguous in the file
         first, last = (rows.min(), rows.max() + 1) if len(rows) else (0, 0)
         variables = {}
         for var_name, var in ncfile.variables.items():
