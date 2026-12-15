@@ -13,14 +13,14 @@ from ebfm.grid.elmer.mesh import TriangleMesh
 from ebfm.grid.elmer.reader import read_dem, read_dem_xios
 
 
-def _make_mesh() -> TriangleMesh:
-    """Two triangles sharing the edge between the vertices 1 and 2."""
+def _make_mesh(vertex_ids=(1, 2, 3, 4)) -> TriangleMesh:
+    """Two triangles sharing the edge between the local vertices 1 and 2."""
     return TriangleMesh(
         x_vertices=np.array([0.0, 1000.0, 0.0, 1000.0]),
         y_vertices=np.array([-2.0e6, -2.0e6, -2.001e6, -2.001e6]),
         z_vertices=np.zeros(4),
         cell_to_vertex=np.array([[0, 1, 2], [1, 3, 2]]),
-        vertex_ids=np.array([1, 2, 3, 4]),
+        vertex_ids=np.array(vertex_ids),
         cell_ids=np.array([1, 2]),
     )
 
@@ -53,11 +53,40 @@ class TestReadDemXios(unittest.TestCase):
         np.testing.assert_allclose(z_cells, [200.0, 300.0])
         np.testing.assert_allclose(h_cells, [3.0, 6.0])
 
-    def test_vertex_count_mismatch_is_rejected(self):
-        dem_file = self._write_dem(zs=[100.0, 200.0, 300.0], h=[0.0, 3.0, 6.0])
+    def test_values_are_looked_up_by_node_id(self):
+        """The file holds the value of node id i at position i - 1, whatever the order of the mesh's vertices."""
+        mesh = _make_mesh(vertex_ids=[3, 1, 4, 2])
+        dem_file = self._write_dem(zs=[100.0, 200.0, 300.0, 400.0], h=[0.0, 3.0, 6.0, 9.0])
 
-        with self.assertRaises(AssertionError):
-            read_dem_xios(dem_file, self.mesh)
+        z_cells, h_cells = read_dem_xios(dem_file, mesh)
+
+        np.testing.assert_allclose(z_cells, [(300.0 + 100.0 + 400.0) / 3, (100.0 + 200.0 + 400.0) / 3])
+        np.testing.assert_allclose(h_cells, [(6.0 + 0.0 + 9.0) / 3, (0.0 + 3.0 + 9.0) / 3])
+
+    def test_mesh_with_part_of_the_nodes_reads_only_its_nodes(self):
+        """Nodes of the file that are not in the mesh are not read, so their values are not checked either."""
+        mesh = _make_mesh(vertex_ids=[2, 3, 5, 6])
+        dem_file = self._write_dem(
+            zs=[np.nan, 100.0, 200.0, np.nan, 300.0, 400.0], h=[np.nan, 0.0, 3.0, np.nan, 6.0, 9.0]
+        )
+
+        z_cells, h_cells = read_dem_xios(dem_file, mesh)
+
+        np.testing.assert_allclose(z_cells, [200.0, 300.0])
+        np.testing.assert_allclose(h_cells, [3.0, 6.0])
+
+    def test_missing_node_ids_are_rejected(self):
+        cases = {
+            "node id beyond the end of the file": [1, 2, 3, 4],
+            "node id 0": [0, 1, 2, 3],
+        }
+
+        for name, vertex_ids in cases.items():
+            with self.subTest(name):
+                dem_file = self._write_dem(zs=[100.0, 200.0, 300.0], h=[0.0, 3.0, 6.0])
+
+                with self.assertRaisesRegex(ValueError, "node ids"):
+                    read_dem_xios(dem_file, _make_mesh(vertex_ids))
 
     def test_invalid_vertex_values_are_rejected(self):
         """Missing values, NaN and implausible thicknesses would otherwise decide the glacier mask silently."""
