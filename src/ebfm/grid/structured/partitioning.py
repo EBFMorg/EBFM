@@ -2,15 +2,17 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Split a structured grid, a MATLAB or NetCDF grid file, into partitions.
+"""Split a structured grid, a MATLAB or NetCDF grid file, into partitions that EBFM can run on, one MPI rank each.
 
 Writes <grid>.partitioning.<n>/part.<i>.<suffix> next to the grid file <grid>.<suffix>, for i = 1..n. Partition i
 holds the i-th of n contiguous blocks of the active cells, in the order of the file. Each partition is a copy of the
 grid file whose mask switches off the active cells of all other partitions, so EBFM reads it like the whole grid, with
-the same 2-D fields and the same column ids:
+the same 2-D fields and the same column ids.
+
+On n MPI ranks, EBFM runs on <grid>.partitioning.<n> when given --matlab-mesh or --netcdf-mesh <grid>.<suffix>, and
+creates it with this module if it is missing and --create-partitioning is given. To create it beforehand:
 
     python -m ebfm.grid.structured.partitioning examples/dem_and_mask.mat 4
-    ebfm --matlab-mesh examples/dem_and_mask.partitioning.4/part.1.mat ...
 """
 
 import argparse
@@ -121,7 +123,7 @@ def _write_netcdf_partitions(grid_file: Path, n_partitions: int, out_dir: Path) 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("grid_file", type=Path, help="MATLAB (.mat) or NetCDF (.nc) grid file")
-    parser.add_argument("n_partitions", type=int, help="number of partitions")
+    parser.add_argument("n_partitions", type=int, help="number of partitions, i.e. of MPI ranks to run EBFM on")
     parser.add_argument(
         "-o", "--output", type=Path, help="directory to write the partitions to (default: <grid>.partitioning.<n>)"
     )

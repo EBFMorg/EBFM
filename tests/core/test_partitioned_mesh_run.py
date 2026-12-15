@@ -5,9 +5,9 @@
 """The results of EBFM on a partitioned Elmer mesh do not depend on the partitioning.
 
 A serial run on the whole mesh and a run on 3 MPI ranks, one partition each, must give equal --dump-reference
-snapshots and equal restart files. The mesh spans 70 degrees north, a bin boundary of the water vapour coefficient in
-LOOP_EBM_SWin, and its elevation rises non-linearly from south to north, so the partitions, latitude bands, differ
-in their latitude mean and in the lapse rate fitted over their own columns.
+snapshots, equal restart files, and equal output files. The mesh spans 70 degrees north, a bin boundary of the water
+vapour coefficient in LOOP_EBM_SWin, and its elevation rises non-linearly from south to north, so the partitions,
+latitude bands, differ in their latitude mean and in the lapse rate fitted over their own columns.
 """
 
 import importlib.util
@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from netCDF4 import Dataset
+from test_parallel_runs import assert_same_output_files, assert_same_variables
 
 TIMEOUT = 600
 N_PARTITIONS = 3
@@ -43,6 +44,7 @@ _ARGS = [
     "--dump-reference",
     "reference.npz",
 ]
+
 
 requires_mpirun = pytest.mark.skipif(
     shutil.which("mpirun") is None or importlib.util.find_spec("mpi4py") is None,
@@ -116,13 +118,6 @@ def _run(workdir: Path, mesh_dir: Path, n_ranks: int, *args: str) -> dict[str, n
         return dict(reference)
 
 
-def _assert_same_variables(expected_file: Path, actual_file: Path) -> None:
-    """Every variable of expected_file is in actual_file, with the same values."""
-    with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
-        for name, var in expected.variables.items():
-            np.testing.assert_array_equal(actual[name][:], var[:], err_msg=name)
-
-
 def _assert_same_global_attributes(expected_file: Path, actual_file: Path) -> None:
     """The two files have the same global attributes, e.g. the format version of a restart file."""
     with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
@@ -139,6 +134,7 @@ def _assert_same_references(actual: dict[str, np.ndarray], expected: dict[str, n
 
 @requires_mpirun
 def test_partitioned_run_equals_serial_run(tmp_path):
+    """The ranks write one output file together, the output file of the serial run."""
     mesh_dir = tmp_path / "MESH"
     _write_mesh(mesh_dir)
     _write_dem(tmp_path / "dem.nc")
@@ -147,6 +143,9 @@ def test_partitioned_run_equals_serial_run(tmp_path):
     partitioned = _run(tmp_path, mesh_dir, N_PARTITIONS, "--output-dir", "partitioned")
 
     _assert_same_references(partitioned, serial)
+
+    (serial_output,) = (tmp_path / "serial").glob("output_*.nc")
+    assert_same_output_files(serial_output, tmp_path / "partitioned" / serial_output.name)
 
 
 @requires_mpirun
@@ -171,7 +170,7 @@ def test_restart_files_of_partitioned_and_serial_runs(tmp_path):
     )
     (restart_file,) = (tmp_path / "serial").glob("restart_*.nc")
     assert sorted(f.name for f in (tmp_path / "partitioned").iterdir()) == [restart_file.name]
-    _assert_same_variables(restart_file, tmp_path / "partitioned" / restart_file.name)
+    assert_same_variables(restart_file, tmp_path / "partitioned" / restart_file.name)
     _assert_same_global_attributes(restart_file, tmp_path / "partitioned" / restart_file.name)
 
     # Each continues from the restart file of the other
@@ -194,4 +193,4 @@ def test_restart_files_of_partitioned_and_serial_runs(tmp_path):
     _assert_same_references(from_partitioned, serial)
 
     (written,) = [f for f in (tmp_path / "serial").glob("restart_*.nc") if f != restart_file]
-    _assert_same_variables(written, tmp_path / "partitioned" / written.name)
+    assert_same_variables(written, tmp_path / "partitioned" / written.name)

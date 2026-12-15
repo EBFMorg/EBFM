@@ -308,9 +308,6 @@ writes it to another directory than the default.
   mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --elmer-mesh-crs-epsg 3413
   ```
 
-  `--create-partitioning` runs this module from EBFM if the partitioning does
-  not exist yet.
-
   The partitions carry no boundary or shared-node files, so Elmer/Ice cannot
   run on them.
 
@@ -318,12 +315,15 @@ writes it to another directory than the default.
   of a MATLAB or NetCDF grid file `GRID.mat` or `GRID.nc` to
   `GRID.partitioning.N/part.<i>.mat` or `part.<i>.nc` next to it. Each partition
   is a copy of the grid file whose mask switches off the active cells of the
-  other partitions, so EBFM reads it like a grid file:
+  other partitions. EBFM on N ranks runs on it with rank i reading `part.<i+1>`:
 
   ```sh
   python -m ebfm.grid.structured.partitioning examples/dem_and_mask.mat 4
-  ebfm --matlab-mesh examples/dem_and_mask.partitioning.4/part.1.mat
+  mpirun -n 4 ebfm --matlab-mesh examples/dem_and_mask.mat --no-shading
   ```
+
+`--create-partitioning` runs these modules from EBFM if the partitioning does
+not exist yet.
 
 ### Working with restart files
 
@@ -370,40 +370,43 @@ EBFM matches the rows of the file to the columns of its grid by these ids and st
 
 ### Running on several MPI ranks
 
-EBFM runs on several MPI ranks with a MATLAB grid or an Elmer mesh (requires `pip install 'ebfm[mpi]'`):
+EBFM runs on several MPI ranks (requires `pip install 'ebfm[mpi]'`):
 
 ```sh
-mpirun -np 4 ebfm --matlab-mesh examples/dem_and_mask.mat --no-shading
-mpirun -np 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --elmer-mesh-crs-epsg 3413 --create-partitioning
+mpirun -np 4 ebfm --matlab-mesh examples/dem_and_mask.mat --create-partitioning --no-shading
 ```
 
-* EBFM splits a MATLAB grid over the ranks: each rank computes a contiguous
-  block of the columns, the first block on rank 0. Rank 0 writes the output
-  file and `--dump-reference` for all ranks. They are identical to those of a
-  run on a single rank.
-* On N ranks, EBFM reads an Elmer mesh `MESH` from its partitioning into N
-  partitions, `MESH/partitioning.N`, rank i the partition i + 1 (see
-  [Mesh data](#mesh-data)). `--create-partitioning` creates it if it does not
-  exist, by splitting the mesh into N contiguous blocks of elements (see
-  [Partitioning a grid](#partitioning-a-grid)). A partitioning with a number
-  of partitions other than N is rejected with an error. On several ranks, an
-  Elmer mesh needs `--netcdf-dem-mesh`. EBFM writes no output file for it.
-* The ranks write one restart file of the whole grid, see
-  [Restart files on several ranks](#restart-files-on-several-ranks).
-* Not supported on several ranks, and rejected with an error: shading,
-  `--forcing-dir`, and a NetCDF grid.
+* On N ranks, EBFM reads the grid from its partitioning into N partitions, one
+  per rank: `MESH/partitioning.N` of an Elmer mesh `MESH` (see above), and
+  `GRID.partitioning.N` next to a MATLAB or NetCDF grid file `GRID.mat` or
+  `GRID.nc`. `--create-partitioning` creates it if it does not exist, by
+  splitting the grid into N contiguous blocks of columns.
+* The ranks write one output file and one restart file of the whole grid,
+  the same as a run on a single rank, see
+  [Output and restart files on several ranks](#output-and-restart-files-on-several-ranks).
+* The lapse rate of potential temperature is fitted over the columns of all
+  ranks, which gathers them on rank 0 every time step. EBFM warns about this at
+  startup.
+* Not supported on several ranks, and rejected with an error: shading and
+  `--forcing-dir`.
+* `--no-check-grid-distribution` skips the start-up check that every column is
+  held by exactly one rank.
 
-#### Restart files on several ranks
+#### Output and restart files on several ranks
 
-How the ranks write the restart file depends on the netCDF4 Python package:
+How the ranks write the output file and the restart file depends on the
+netCDF4 Python package:
 
-* With parallel support, all ranks write the restart file together. They first
-  exchange their columns, so that each rank writes a contiguous chunk of the
-  rows of the file.
+* With parallel support, all ranks write each file together. They first
+  exchange their columns, so that each rank writes a contiguous block of the
+  file: of the cells of an Elmer mesh or the columns of the restart file,
+  ordered by column id, or of the rows of the (y, x) fields of a structured
+  grid. The output file needs this exchange and a collective write at every
+  output step.
 * Without parallel support, rank 0 gathers the columns of all ranks and writes
-  the restart file alone. This needs the memory for the state of all columns
-  on rank 0 and makes the end of the run wait for rank 0. EBFM warns about
-  this at startup.
+  each file alone, one output variable at a time. Every output step and the
+  end of the run wait for rank 0, and the restart file needs the memory for
+  the state of all columns on rank 0. EBFM warns about this at startup.
 
 The netCDF4 that pip installs has no parallel support. To check yours, run:
 

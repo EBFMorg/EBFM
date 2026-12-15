@@ -31,6 +31,12 @@ SPDX-License-Identifier: CC-BY-4.0
     * **Breaking change:** remove `--is-partitioned-elmer-mesh` and `--use-part`. Replace `--elmer-mesh MESH/partitioning.N --is-partitioned-elmer-mesh` by `--elmer-mesh MESH`. A run on a single rank can no longer compute one partition of a partitioned mesh (`--use-part`); it reads the whole mesh.
 * Restart files (`--restart-dir`, `--restart-init`) now work on several MPI ranks, with a MATLAB grid or an Elmer mesh. The restart file holds the columns of the whole grid and does not depend on the number of ranks, so a run on any number of ranks can start from it. All ranks write the file together if netCDF4 has parallel support; otherwise rank 0 gathers the columns of all ranks and writes it, and EBFM warns about this at startup. https://github.com/EBFMorg/EBFM/pull/242
 * In a run on several MPI ranks, EBFM now checks before the time loop that every column is held by exactly one rank. The check communicates the ids of all columns; `--no-check-grid-distribution` skips it. https://github.com/EBFMorg/EBFM/pull/244
+* Run every grid type on its partitioning on several MPI ranks. https://github.com/EBFMorg/EBFM/pull/197
+    * **Breaking change:** a MATLAB or NetCDF grid `GRID.mat` or `GRID.nc` on N MPI ranks now runs on its partitioning `GRID.partitioning.N`, with one grid file per rank that holds the whole grid with only that rank's columns active, like an Elmer mesh on `MESH/partitioning.N`. `--create-partitioning` now also creates it if it does not exist; otherwise EBFM stops with an error. Before, EBFM split a MATLAB grid over the ranks itself.
+    * A NetCDF grid (`--netcdf-mesh`) can now run on several MPI ranks.
+    * On several MPI ranks, EBFM now writes one output file `output_<start>.nc` of the whole grid for every grid type, the same as on a single rank. A partitioned Elmer mesh had no output file before. All ranks write the file together if netCDF4 has parallel support; otherwise rank 0 gathers the columns of all ranks and writes it, as before for a MATLAB grid, and EBFM warns about this at startup.
+    * A partitioned Elmer mesh no longer requires `--netcdf-dem-mesh`: the elevations may also come from the mesh nodes or from `--netcdf-dem-mesh-unstructured`, of which each rank reads the values of its own nodes.
+    * Fitting the lapse rate of potential temperature over all columns synchronizes all ranks every time step; EBFM warns about this at startup.
 
 # v0.9.0
 

@@ -4,35 +4,127 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 from netCDF4 import Dataset, date2num
 
 from .LOOP_general_functions import is_first_time_step, is_output_time_step, is_final_time_step
 from .comm.distribution import ColumnDistribution
-from .comm.gather import ColumnGather
+from .comm.redistribute import ContiguousRedistribution
+from .restart import has_parallel_netcdf
 
 _FILL_VALUE = -9999.0
 
+# Per-cell fields of an unstructured grid in the output file
+_CELL_FIELDS = ("x", "y", "z", "lon", "lat")
+# Per-vertex fields of the mesh of an unstructured grid in the output file
+_VERTEX_FIELDS = ("x_vertices", "y_vertices", "z_vertices", "lon_vertices", "lat_vertices")
 
-def _gather_grid(gather: ColumnGather, grid):
+
+def _gather_grid(distribution: ColumnDistribution, grid):
     """
     Grid of the columns of all ranks, on the root rank, as far as the output file needs it.
 
+    Collective over distribution.comm. The cells of an unstructured grid are ordered by column id, the vertices of its
+    mesh by vertex id, each vertex once, as in the grid of a run on a single rank.
+
     @returns the grid on the root rank, None on all other ranks
     """
-    if gather.comm.size == 1:
+    if not distribution.is_parallel:
         return grid
 
-    assert not grid["is_unstructured"], "Gathering the output of an unstructured grid is not supported."
+    gather = distribution.column_gather
+    if not grid["is_unstructured"]:
+        # Every rank holds the full 2-D fields. The column ids of a structured grid are the flat indices of the
+        # columns in them, so the sorted ids of all ranks are the positions of all columns.
+        return {**grid, "ind": gather.column_ids} if gather.is_root else None
 
-    # Every rank holds the full 2-D fields. The column ids of a structured grid are the flat indices of the columns
-    # in them, so the sorted ids of all ranks are the positions of all columns.
-    output_grid = {**grid, "ind": gather.column_ids}
-
+    cells = {name: gather.gather(np.asarray(grid[name])) for name in _CELL_FIELDS}
+    mesh = grid.get("mesh")
+    if mesh is not None:
+        # The partitions share the vertices on their borders
+        vertex_ids = gather.gather_unordered(np.asarray(mesh.vertex_ids))
+        vertices = {name: gather.gather_unordered(np.asarray(getattr(mesh, name))) for name in _VERTEX_FIELDS}
+        cell_vertex_ids = gather.gather(np.asarray(mesh.vertex_ids)[mesh.cell_to_vertex])
     if not gather.is_root:
         return None
+
+    output_grid = {**grid, **cells}
+    if mesh is not None:
+        unique_vertex_ids, first_occurrence = np.unique(vertex_ids, return_index=True)
+        output_grid["mesh"] = SimpleNamespace(
+            **{name: values[first_occurrence] for name, values in vertices.items()},
+            cell_to_vertex=np.searchsorted(unique_vertex_ids, cell_vertex_ids),
+        )
     return output_grid
+
+
+class _ParallelBlock:
+    """
+    The block of the output file that this rank writes when all ranks write the file together, and the
+    redistribution that moves the columns there: a block of cells of an unstructured grid, ordered by column id, or a
+    block of rows of the 2-D fields of a structured grid.
+
+    netCDF4 skips writes of nothing, but the writes to a compressed variable are collective, so every rank must write
+    something every time: every rank's block holds at least one cell.
+    """
+
+    def __init__(self, distribution: ColumnDistribution, grid):
+        """
+        Collective over distribution.comm.
+        """
+        comm = distribution.comm
+        self.is_unstructured = grid["is_unstructured"]
+        if self.is_unstructured:
+            self.redistribution = distribution.redistribution or ContiguousRedistribution(
+                comm, distribution.local_column_ids, distribution.global_columns
+            )
+            self.size = len(self.redistribution.column_ids)
+        else:
+            # The rows of the 2-D fields, in equally many per rank, and the flat indices of their cells as ranges of
+            # column ids
+            self.shape_2D = grid["x_2D"].shape
+            n_rows, n_x = self.shape_2D
+            first_rows = np.arange(comm.size + 1, dtype=np.int64) * n_rows // comm.size
+            self.rows = slice(first_rows[comm.rank], first_rows[comm.rank + 1])
+            self.redistribution = ContiguousRedistribution(
+                comm, distribution.local_column_ids, distribution.global_columns, first_ids=first_rows[1:-1] * n_x
+            )
+            self.size = (self.rows.stop - self.rows.start) * n_x
+
+    def write(self, nc_var, time_index: int, local):
+        """
+        Write a record of an output variable, collectively over all ranks.
+
+        @param[in] local the variable at this rank's columns, in the order of its column ids
+        """
+        chunk = self.redistribution.compute2contiguous(local)
+        if self.is_unstructured:
+            nc_var[time_index, self.redistribution.rows, ...] = chunk
+            return
+
+        n_x = self.shape_2D[1]
+        block = np.full(((self.rows.stop - self.rows.start) * n_x, *chunk.shape[1:]), _FILL_VALUE)
+        block[self.redistribution.column_ids - self.rows.start * n_x] = chunk
+        nc_var[time_index, self.rows, ...] = block.reshape(self.rows.stop - self.rows.start, n_x, *chunk.shape[1:])
+
+
+def _parallel_block(distribution: ColumnDistribution, grid) -> _ParallelBlock | None:
+    """
+    The block of the output file this rank writes if all ranks write it together, None if rank 0 writes it alone.
+
+    Collective over distribution.comm. The ranks write together on several ranks if netCDF4 has parallel support and
+    the file has at least as many cells (unstructured grid) or rows (structured grid) as there are ranks.
+    """
+    if not distribution.is_parallel or not has_parallel_netcdf():
+        return None
+
+    from mpi4py import MPI
+
+    block = _ParallelBlock(distribution, grid)
+    every_block_has_cells = distribution.comm.allreduce(block.size > 0, op=MPI.LAND)
+    return block if every_block_has_cells else None
 
 
 def _write_unstructured_grid(nc_file, grid):
@@ -171,8 +263,10 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
     Structured grids are written on dimensions (time, y, x). Unstructured grids are written on dimensions
     (time, cell), with optional mesh topology if grid["mesh"] is available.
 
-    Collective over distribution.comm: each rank accumulates its own columns, the root rank gathers the columns of
-    all ranks and writes them to a single file.
+    Collective over distribution.comm: each rank accumulates its own columns, and the file holds the columns of all
+    ranks, as the file of a run on a single rank. With a netCDF library with parallel support, the ranks move their
+    columns to blocks of the file and write them together. Otherwise, rank 0 gathers the columns of all ranks and
+    writes them.
     """
     # Specify variables to be written
     if is_first_time_step(t):
@@ -252,7 +346,8 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
 
     # The root rank defines the file from the grid of all ranks
     if is_first_time_step(t):
-        io["output_grid"] = _gather_grid(distribution.column_gather, grid)
+        io["output_grid"] = _gather_grid(distribution, grid)
+        io["output_block"] = _parallel_block(distribution, grid)
 
     # Initialize NetCDF file at the first time step
     if is_first_time_step(t) and distribution.is_root:
@@ -297,6 +392,19 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
         nc_time.calendar = time_calendar
         nc_time.description = "Time at which data is recorded, in days since 1970-01-01 00:00:00"
 
+    # All ranks reopen the file that the root rank defined, to write their blocks of it together
+    if is_first_time_step(t) and io["output_block"] is not None:
+        from mpi4py import MPI
+
+        comm = distribution.comm
+        if distribution.is_root:
+            io["nc_file"].close()
+        comm.Barrier()
+        io["nc_file"] = Dataset(io["outfile"], "a", parallel=True, comm=comm, info=MPI.Info())
+        for entry in OUTFILE["varsout"]:
+            io["nc_file"][entry[0]].set_collective(True)
+        io["nc_file"]["time"].set_collective(True)
+
     # Write data to NetCDF at the specified frequency (e.g., for average/summed values)
     if is_output_time_step(t, io):  # TODO: correct?
         time_index = t // io["freqout"]  # Determine the time slice index
@@ -304,19 +412,26 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
         # Calculate time in "days since 1970-01-01"
         time_days_since_1970 = date2num(time["TCUR"], units=time_units, calendar=time_calendar)
 
-        # Write time variable
-        if distribution.is_root:
+        block = io["output_block"]
+        if block is not None:
+            # Every rank writes the time and its block of each variable, collectively
             io["nc_file"]["time"][time_index] = time_days_since_1970
-
-        # Write variables to NetCDF, gathering one variable at a time to limit the memory needed on the root rank
-        for entry in OUTFILE["varsout"]:
-            varname = entry[0]
-            var_1D = distribution.column_gather.gather(OUTFILE["TEMP"][varname])
+            for entry in OUTFILE["varsout"]:
+                varname = entry[0]
+                block.write(io["nc_file"][varname], time_index, OUTFILE["TEMP"][varname])
+        else:
             if distribution.is_root:
-                _write_output_variable(io["nc_file"], varname, var_1D, time_index, io["output_grid"], column)
+                io["nc_file"]["time"][time_index] = time_days_since_1970
+
+            # Write variables to NetCDF, gathering one variable at a time to limit the memory needed on the root rank
+            for entry in OUTFILE["varsout"]:
+                varname = entry[0]
+                var_1D = distribution.column_gather.gather(OUTFILE["TEMP"][varname])
+                if distribution.is_root:
+                    _write_output_variable(io["nc_file"], varname, var_1D, time_index, io["output_grid"], column)
 
     # Close the NetCDF file at the final time step
-    if is_final_time_step(t, time) and distribution.is_root:
+    if is_final_time_step(t, time) and (distribution.is_root or io["output_block"] is not None):
         io["nc_file"].close()
 
     return io, OUTFILE
