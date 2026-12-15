@@ -7,6 +7,8 @@
 import unittest
 import io
 import os
+import shutil
+import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import timedelta
 from pathlib import Path
@@ -20,10 +22,11 @@ from ebfm.core.cli import (
     validate_forcing_parallel_compat,
     validate_grid_parallel_compat,
     validate_output_frequency_time_step_compat,
+    validate_partition_count,
     validate_restart_parallel_compat,
     validate_shading_parallel_compat,
     validate_shading_coupling_compat,
-    validate_use_part_parallel_compat,
+    resolve_partitioning,
 )
 
 from ebfm.core.comm import mpi_available
@@ -34,7 +37,6 @@ from ebfm.core.config import FieldValidationLevel, Calendar, TimeConfig, iso8601
 _MATLAB = ["--matlab-mesh", "mesh.mat"]
 _ELMER = ["--elmer-mesh", "mesh/", "--elmer-mesh-crs-epsg", "3413"]
 _CARRA2 = ["--netcdf-mesh", "mesh.nc"]
-_PARTITIONED_ELMER = _ELMER + ["--netcdf-dem-mesh", "mesh.nc", "--is-partitioned-elmer-mesh"]
 
 
 def _parse(*extra: str, base: list[str] = _MATLAB):
@@ -112,36 +114,6 @@ class TestElmerMeshConstraints(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             parse_cli_args(["--elmer-mesh", "mesh/", "--elmer-mesh-crs-epsg", "4326"])
         self.assertEqual(ctx.exception.code, 2)
-
-
-class TestPartitionedMeshConstraints(unittest.TestCase):
-    """--is-partitioned-elmer-mesh requires both --elmer-mesh and --netcdf-dem-mesh."""
-
-    def test_partitioned_without_elmer_mesh_rejected(self):
-        with self.assertRaises(SystemExit) as ctx:
-            parse_cli_args(_MATLAB + ["--is-partitioned-elmer-mesh"])
-        self.assertEqual(ctx.exception.code, 2)
-
-    def test_partitioned_without_netcdf_dem_mesh_rejected(self):
-        with self.assertRaises(SystemExit) as ctx:
-            parse_cli_args(["--elmer-mesh", "mesh/", "--elmer-mesh-crs-epsg", "3413", "--is-partitioned-elmer-mesh"])
-        self.assertEqual(ctx.exception.code, 2)
-
-    @unittest.skipUnless(mpi_available, "requires MPI (pip install 'ebfm[mpi]')")
-    def test_partitioned_with_elmer_and_netcdf_dem_accepted(self):
-        args = parse_cli_args(
-            [
-                "--elmer-mesh",
-                "mesh/",
-                "--elmer-mesh-crs-epsg",
-                "3413",
-                "--netcdf-dem-mesh",
-                "mesh.nc",
-                "--is-partitioned-elmer-mesh",
-            ]
-        )
-        self.assertTrue(args.is_partitioned_elmer_mesh)
-        self.assertEqual(args.netcdf_dem_mesh, Path("mesh.nc"))
 
 
 class TestDefaults(unittest.TestCase):
@@ -454,68 +426,42 @@ class TestValidateShadingParallelCompat(unittest.TestCase):
 
 
 class TestValidateGridParallelCompat(unittest.TestCase):
-    """validate_grid_parallel_compat rejects every grid but MATLAB and a partitioned Elmer mesh on several ranks."""
+    """validate_grid_parallel_compat rejects a NetCDF grid on several ranks."""
 
-    # name: (grid_type, is_partitioned, grid option named by the error on several ranks, or None if accepted)
+    # name: (grid_type, whether it is rejected on several ranks)
     _CASES = {
-        "--matlab-mesh": (GridInputType.MATLAB, False, None),
-        "--netcdf-mesh": (GridInputType.NETCDF, False, "--netcdf-mesh"),
-        "--elmer-mesh": (GridInputType.ELMER, False, "--elmer-mesh"),
-        "--elmer-mesh --netcdf-dem-mesh": (GridInputType.CUSTOM, False, "--elmer-mesh"),
-        "--elmer-mesh --netcdf-dem-mesh-unstructured": (GridInputType.ELMERXIOS, False, "--elmer-mesh"),
-        "--elmer-mesh --netcdf-dem-mesh --is-partitioned-elmer-mesh": (GridInputType.CUSTOM, True, None),
+        "--matlab-mesh": (GridInputType.MATLAB, False),
+        "--netcdf-mesh": (GridInputType.NETCDF, True),
+        "--elmer-mesh": (GridInputType.ELMER, False),
+        "--elmer-mesh --netcdf-dem-mesh": (GridInputType.CUSTOM, False),
+        "--elmer-mesh --netcdf-dem-mesh-unstructured": (GridInputType.ELMERXIOS, False),
     }
 
     def setUp(self):
         # Ensure _parser is set by running a valid parse first.
         parse_cli_args(_MATLAB)
 
-    def _validate(self, grid_type, is_partitioned: bool, comm_size: int):
-        grid_config = MagicMock(grid_type=grid_type, is_partitioned=is_partitioned)
-        validate_grid_parallel_compat(grid_config, MagicMock(size=comm_size))
+    def _validate(self, grid_type, comm_size: int):
+        validate_grid_parallel_compat(MagicMock(grid_type=grid_type), MagicMock(size=comm_size))
 
     def test_single_rank_ok(self):
-        for name, (grid_type, is_partitioned, _) in self._CASES.items():
+        for name, (grid_type, _) in self._CASES.items():
             with self.subTest(name):
-                self._validate(grid_type, is_partitioned, comm_size=1)  # must not raise
+                self._validate(grid_type, comm_size=1)  # must not raise
 
     def test_several_ranks(self):
-        for name, (grid_type, is_partitioned, rejected_grid) in self._CASES.items():
+        for name, (grid_type, rejected) in self._CASES.items():
             with self.subTest(name):
-                if rejected_grid is None:
-                    self._validate(grid_type, is_partitioned, comm_size=4)  # must not raise
+                if not rejected:
+                    self._validate(grid_type, comm_size=4)  # must not raise
                 else:
                     stderr = io.StringIO()
                     with redirect_stderr(stderr), self.assertRaises(SystemExit) as ctx:
-                        self._validate(grid_type, is_partitioned, comm_size=4)
+                        self._validate(grid_type, comm_size=4)
                     self.assertEqual(ctx.exception.code, 2)
                     error = stderr.getvalue().splitlines()[-1]
-                    self.assertIn(f"error: {rejected_grid} ", error)
-                    self.assertIn("Only --matlab-mesh and a partitioned Elmer mesh", error)
-
-
-@unittest.skipUnless(mpi_available, "requires MPI (pip install 'ebfm[mpi]')")
-class TestValidateUsePartParallelCompat(unittest.TestCase):
-    """validate_use_part_parallel_compat raises a CLI error for --use-part in a run on several ranks."""
-
-    def setUp(self):
-        # Ensure _parser is set by running a valid parse first.
-        parse_cli_args(_MATLAB)
-
-    def _validate(self, use_part, comm_size: int):
-        args = _parse(*(["--use-part", use_part] if use_part else []), base=_PARTITIONED_ELMER)
-        validate_use_part_parallel_compat(args, MagicMock(size=comm_size))
-
-    def test_use_part_on_single_rank_ok(self):
-        self._validate(use_part="42", comm_size=1)  # must not raise
-
-    def test_no_use_part_on_several_ranks_ok(self):
-        self._validate(use_part=None, comm_size=4)  # must not raise
-
-    def test_use_part_on_several_ranks_rejected(self):
-        with self.assertRaises(SystemExit) as ctx:
-            self._validate(use_part="42", comm_size=4)
-        self.assertEqual(ctx.exception.code, 2)
+                    self.assertIn(f"error: {name} ", error)
+                    self.assertIn("Only --matlab-mesh and --elmer-mesh", error)
 
 
 class TestValidateForcingParallelCompat(unittest.TestCase):
@@ -571,13 +517,120 @@ class TestValidateRestartParallelCompat(unittest.TestCase):
                 self._validate(restart_args, comm_size=4)
             self.assertEqual(ctx.exception.code, 2)
 
-    @unittest.skipUnless(mpi_available, "requires MPI (pip install 'ebfm[mpi]')")
-    def test_restart_on_several_ranks_rejected_for_partitioned_mesh(self):
-        """A partitioned mesh runs on several ranks, but without restart files."""
+    def test_restart_on_several_ranks_rejected_for_elmer_mesh(self):
+        """An Elmer mesh runs on several ranks, but without restart files."""
         for name, restart_args in self._RESTART_ARGS.items():
             with self.subTest(name), self.assertRaises(SystemExit) as ctx:
-                self._validate(restart_args, comm_size=4, base=_PARTITIONED_ELMER)
+                self._validate(restart_args, comm_size=4, base=_ELMER + ["--netcdf-dem-mesh", "dem.nc"])
             self.assertEqual(ctx.exception.code, 2)
+
+
+class TestValidatePartitionCount(unittest.TestCase):
+    """The partitioning of the grid needs one MPI rank per partition."""
+
+    def setUp(self):
+        # Ensure _parser is set by running a valid parse first.
+        parse_cli_args(_MATLAB)
+
+    def _validate(self, is_partitioned=True, num_partitions=4, comm_size=4):
+        grid_config = MagicMock(is_partitioned=is_partitioned, num_partitions=num_partitions)
+        validate_partition_count(grid_config, MagicMock(size=comm_size))
+
+    def test_one_rank_per_partition_ok(self):
+        self._validate()  # must not raise
+
+    def test_grid_that_is_not_partitioned_ok(self):
+        self._validate(is_partitioned=False, num_partitions=1)  # must not raise
+
+    def test_mismatch_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self._validate(num_partitions=128)
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class TestResolvePartitioning(unittest.TestCase):
+    """On N MPI ranks, a run on an Elmer mesh MESH uses its partitioning MESH/partitioning.N, created with
+    --create-partitioning."""
+
+    ELMER_MESH = Path(__file__).parents[1] / "data" / "elmer_mesh" / "MESH"
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.mesh = Path(self.tmpdir.name) / "MESH"
+        shutil.copytree(self.ELMER_MESH, self.mesh)
+        self.mesh_args = [
+            "--elmer-mesh",
+            str(self.mesh),
+            "--elmer-mesh-crs-epsg",
+            "3413",
+            "--netcdf-dem-mesh",
+            "dem.nc",
+        ]
+        self.partitioning = self.mesh / "partitioning.3"
+        self.logger = MagicMock()
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _resolve(self, *extra_args, grid_args=None, comm_size=3, rank=0):
+        args = parse_cli_args([*(self.mesh_args if grid_args is None else grid_args), *extra_args])
+        comm = MagicMock(size=comm_size, rank=rank, bcast=lambda value, root: value)
+        resolve_partitioning(args, comm, self.logger)
+        return args
+
+    def test_missing_partitioning_rejected_with_a_pointer_to_create_partitioning(self):
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(io.StringIO()) as stderr:
+            self._resolve()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn(str(self.partitioning), stderr.getvalue())
+        self.assertIn("--create-partitioning", stderr.getvalue())
+        self.assertFalse(self.partitioning.exists())
+
+    def test_existing_partitioning_is_used(self):
+        self.partitioning.mkdir()
+
+        args = self._resolve()
+
+        self.assertEqual(args.partitioning, self.partitioning)
+        self.assertEqual(list(self.partitioning.iterdir()), [])
+
+    def test_missing_partitioning_is_created_with_create_partitioning(self):
+        args = self._resolve("--create-partitioning")
+
+        self.assertEqual(args.partitioning, self.partitioning)
+        for partition_id in (1, 2, 3):
+            for suffix in ("header", "nodes", "elements"):
+                self.assertTrue((self.partitioning / f"part.{partition_id}.{suffix}").is_file())
+
+    def test_creation_error_stops_the_run(self):
+        """An error of rank 0 reaches every rank, here too few elements for the partitions."""
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(io.StringIO()) as stderr:
+            self._resolve("--create-partitioning", comm_size=100_000)
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("Could not create the partitioning", stderr.getvalue())
+
+    def test_rank_computes_partition_rank_plus_1(self):
+        self.partitioning.mkdir()
+
+        self.assertEqual(self._resolve(rank=2).partition_id, 3)
+
+    def test_partitioned_mesh_requires_netcdf_dem_mesh(self):
+        """The elevations of the mesh nodes are only read for the whole mesh."""
+        grid_args = ["--elmer-mesh", str(self.mesh), "--elmer-mesh-crs-epsg", "3413"]
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(io.StringIO()) as stderr:
+            self._resolve("--create-partitioning", grid_args=grid_args)
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("--netcdf-dem-mesh", stderr.getvalue())
+        self.assertFalse(self.partitioning.exists())
+
+    def test_single_rank_reads_the_whole_mesh(self):
+        self.assertIsNone(self._resolve(comm_size=1).partitioning)
+
+    def test_structured_grids_are_not_partitioned(self):
+        """EBFM splits a MATLAB grid over the ranks; validate_grid_parallel_compat rejects a NetCDF grid there."""
+        for grid_args in (_MATLAB, _CARRA2):
+            with self.subTest(grid_args[0]):
+                self.assertIsNone(self._resolve("--create-partitioning", grid_args=grid_args).partitioning)
 
 
 class TestCliCalendarArgument(unittest.TestCase):

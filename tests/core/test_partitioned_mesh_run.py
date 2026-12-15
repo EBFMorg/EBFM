@@ -52,7 +52,8 @@ requires_mpirun = pytest.mark.skipif(
 
 def _write_mesh(mesh_dir: Path) -> None:
     """
-    Write a rectangle of NX x NY squares, two triangles each, as an Elmer mesh and as N_PARTITIONS partitions of it.
+    Write a rectangle of NX x NY squares, two triangles each, as an Elmer mesh and as N_PARTITIONS partitions of it, in
+    mesh_dir/partitioning.N_PARTITIONS, where EBFM looks for them.
 
     Each partition is a contiguous block of elements, holding the nodes its elements use, so the element ids of the
     partitions, in rank order, are those of the whole mesh.
@@ -81,8 +82,9 @@ def _write_mesh(mesh_dir: Path) -> None:
         )
 
     write("mesh", elements)
+    (mesh_dir / f"partitioning.{N_PARTITIONS}").mkdir()
     for partition_id, part_elements in enumerate(np.array_split(np.arange(len(elements)), N_PARTITIONS), start=1):
-        write(f"part.{partition_id}", [elements[k] for k in part_elements])
+        write(f"partitioning.{N_PARTITIONS}/part.{partition_id}", [elements[k] for k in part_elements])
 
 
 def _write_dem(dem_file: Path) -> None:
@@ -121,7 +123,7 @@ def test_partitioned_run_equals_serial_run(tmp_path):
     _write_dem(tmp_path / "dem.nc")
 
     serial = _run(tmp_path, mesh_dir, 1, "--output-dir", "serial")
-    partitioned = _run(tmp_path, mesh_dir, N_PARTITIONS, "--is-partitioned-elmer-mesh", "--output-dir", "partitioned")
+    partitioned = _run(tmp_path, mesh_dir, N_PARTITIONS, "--output-dir", "partitioned")
 
     # Set by the restart writer, which partitioned runs skip
     del serial["timelastsnow_netCDF"]

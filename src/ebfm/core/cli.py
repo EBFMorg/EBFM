@@ -27,6 +27,7 @@ from ebfm.core.comm import mpi_available
 from ebfm.core.config import Calendar, FieldValidationLevel, GridConfig, DEFAULT_TZ, iso8601
 from ebfm.core.grid import GridInputType
 from ebfm.core.logger import log_levels_map
+import ebfm.grid.elmer.partitioning as elmer_partitioning
 
 # Module-level parser reference, set by parse_cli_args().
 # Allows post-parse validation functions to call parser.error() without
@@ -187,7 +188,6 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     mesh_opts = {
         grid_type: f"--{arg_dest.replace('_', '-')}" for grid_type, arg_dest in GridConfig.mesh_arg_dests.items()
     }
-    partitioned_elmer_mesh_opt = "--is-partitioned-elmer-mesh"
     netcdf_dem_mesh_opt = "--netcdf-dem-mesh"
     fill_missing_elevation_opt = "--fill-missing-elevation"
 
@@ -377,17 +377,12 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     )
 
     parallel_group.add_argument(
-        partitioned_elmer_mesh_opt,
+        "--create-partitioning",
         action="store_true",
-        help="Indicate if the provided Elmer mesh is partitioned for parallel runs.",
-    )
-
-    parallel_group.add_argument(
-        "--use-part",
-        type=int,
-        default=argparse.SUPPRESS,  # To not print (default: ...) in --help
-        help="If using a partitioned Elmer mesh, allows to specify which partition ID to use for this run. "
-        "If not provided, the MPI rank + 1 will be used as partition ID. Only allowed in runs on a single MPI rank.",
+        help=f"On N MPI ranks, create the partitioning MESH/partitioning.N of {mesh_opts[GridInputType.ELMER]} MESH "
+        "into N partitions if it does not exist. The mesh is split into N contiguous blocks of elements (see "
+        "ebfm.grid.elmer.partitioning). Later runs reuse it. Elmer/Ice cannot run on it, so it blocks an Elmer/Ice "
+        "run on N ranks with the same mesh directory.",
     )
 
     logger_group = parser.add_argument_group("logging configuration")
@@ -492,12 +487,6 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     args = parser.parse_args(args)
 
     # Option compatibility checks — all user-facing, produce actionable error messages.
-    if args.is_partitioned_elmer_mesh and getattr(args, GridConfig.mesh_arg_dests[GridInputType.ELMER], None) is None:
-        parser.error(f"{partitioned_elmer_mesh_opt} requires {mesh_opts[GridInputType.ELMER]}")
-
-    if args.is_partitioned_elmer_mesh and args.netcdf_dem_mesh is None:
-        parser.error(f"{partitioned_elmer_mesh_opt} requires {netcdf_dem_mesh_opt}")
-
     if args.fill_missing_elevation and getattr(args, GridConfig.mesh_arg_dests[GridInputType.NETCDF], None) is None:
         parser.error(f"{fill_missing_elevation_opt} requires {mesh_opts[GridInputType.NETCDF]}")
 
@@ -521,8 +510,6 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
 
     _mpi_opts = {
         "--local-group-label": hasattr(args, "local_group_label") and args.local_group_label != args.component_name,
-        "--is-partitioned-elmer-mesh": args.is_partitioned_elmer_mesh,
-        "--use-part": hasattr(args, "use_part"),
     }
     active_mpi_opts = [opt for opt, active in _mpi_opts.items() if active]
     if active_mpi_opts and not mpi_available:
@@ -595,7 +582,8 @@ def validate_shading_parallel_compat(grid_config, comm) -> None:
 def validate_grid_parallel_compat(grid_config, comm) -> None:
     """Check that a run on several MPI ranks uses a grid that runs there.
 
-    EBFM splits a MATLAB grid over the ranks; of a partitioned Elmer mesh, each rank computes one partition.
+    EBFM splits a MATLAB grid over the ranks; of an Elmer mesh, each rank computes one partition (see
+    resolve_partitioning).
 
     Must be called on every rank of comm.
 
@@ -606,37 +594,13 @@ def validate_grid_parallel_compat(grid_config, comm) -> None:
         # Every grid runs on a single rank
         return
 
-    if grid_config.grid_type is GridInputType.MATLAB:
-        # EBFM splits the columns over the ranks
-        return
-
-    if grid_config.grid_type is GridInputType.NETCDF:
-        rejected_grid = "--netcdf-mesh"
-    elif not grid_config.is_partitioned:
-        rejected_grid = "--elmer-mesh without --is-partitioned-elmer-mesh"
-    else:
+    if grid_config.grid_type is not GridInputType.NETCDF:
         return
 
     _cli_error(
-        f"{rejected_grid} is not supported for runs on several MPI ranks ({comm.size} ranks). "
-        "Only --matlab-mesh and a partitioned Elmer mesh (--is-partitioned-elmer-mesh) run on several ranks. "
-        "Please run on a single rank."
+        f"--netcdf-mesh is not supported for runs on several MPI ranks ({comm.size} ranks). "
+        "Only --matlab-mesh and --elmer-mesh run on several ranks. Please run on a single rank."
     )
-
-
-def validate_use_part_parallel_compat(args: Namespace, comm) -> None:
-    """Check that --use-part is not given in a run on several MPI ranks, where every rank would compute it.
-
-    Must be called on every rank of comm, before args.use_part defaults to the rank's partition.
-
-    @param[in] args parsed CLI arguments
-    @param[in] comm EBFM's MPI communicator
-    """
-    if hasattr(args, "use_part") and comm.size > 1:
-        _cli_error(
-            f"--use-part is not supported for runs on several MPI ranks ({comm.size} ranks), since every rank would "
-            f"compute partition {args.use_part}. Please leave out --use-part: rank i then computes partition i + 1."
-        )
 
 
 def validate_forcing_parallel_compat(args: Namespace, comm) -> None:
@@ -680,3 +644,70 @@ def validate_restart_parallel_compat(args: Namespace, comm) -> None:
             f"Restart files (--restart-dir, --restart-init) are not supported for runs on several MPI ranks "
             f"({comm.size} ranks). Please run on a single rank."
         )
+
+
+def validate_partition_count(grid_config, comm) -> None:
+    """Check that the partitioning of the grid has exactly one partition per MPI rank.
+
+    Must be called on every rank of comm.
+
+    @param[in] grid_config resolved GridConfig
+    @param[in] comm        EBFM's MPI communicator
+    """
+    if not grid_config.is_partitioned or grid_config.num_partitions == comm.size:
+        return
+
+    _cli_error(
+        f"The partitioning of the grid has {grid_config.num_partitions} partitions, but EBFM runs on {comm.size} MPI "
+        "ranks. Each rank computes exactly one partition."
+    )
+
+
+def resolve_partitioning(args: Namespace, comm, logger) -> None:
+    """Make a run on N > 1 MPI ranks with an Elmer mesh use the partitioning of the mesh into N partitions.
+
+    The partitioning of an Elmer mesh MESH is MESH/partitioning.N. If it does not exist, rank 0 creates it with
+    --create-partitioning, and the run stops with an error otherwise. Sets args.partitioning to it, None on a single
+    rank and for a MATLAB or NetCDF grid, and args.partition_id to the partition this rank computes, rank + 1, so must
+    be called before GridConfig is built, on every rank of comm.
+
+    @param[in,out] args   parsed CLI arguments
+    @param[in]     comm   EBFM's MPI communicator
+    @param[in]     logger logger for the partitioning used
+    """
+    args.partitioning = None
+    args.partition_id = comm.rank + 1
+    mesh_dir = getattr(args, GridConfig.mesh_arg_dests[GridInputType.ELMER], None)
+    if comm.size == 1 or mesh_dir is None:
+        # A MATLAB grid is split over the ranks by EBFM, a NetCDF grid is rejected there
+        return
+
+    if args.netcdf_dem_mesh is None:
+        # The elevations of the mesh nodes are only read for the whole mesh
+        _cli_error(f"--elmer-mesh on several MPI ranks ({comm.size} ranks) requires --netcdf-dem-mesh.")
+
+    partitioning = elmer_partitioning.partitioning_dir(mesh_dir, comm.size)
+    if not partitioning.is_dir():
+        if not args.create_partitioning:
+            _cli_error(
+                f"EBFM runs on {comm.size} MPI ranks, so it needs a partitioning of the mesh {mesh_dir} with one "
+                f"partition per rank, {partitioning}, which does not exist. Pass --create-partitioning to let EBFM "
+                "create it there; later runs reuse it. Elmer/Ice cannot run on it, so if Elmer/Ice runs on as many "
+                "ranks with this mesh directory, partition the mesh with ElmerGrid instead."
+            )
+        error = None
+        if comm.rank == 0:
+            logger.info(f"Creating the partitioning {partitioning} of the mesh...")
+            try:
+                elmer_partitioning.partition_elmer_mesh(mesh_dir, comm.size)
+            except FileExistsError:
+                pass  # created by another run in the meantime
+            except (OSError, ValueError) as e:
+                error = f"Could not create the partitioning {partitioning}: {e}"
+        error = comm.bcast(error, root=0)
+        if error:
+            _cli_error(error)
+
+    if comm.rank == 0:
+        logger.info(f"Using the partitioning {partitioning} of the mesh.")
+    args.partitioning = partitioning
