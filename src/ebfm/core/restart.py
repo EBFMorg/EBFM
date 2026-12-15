@@ -69,6 +69,11 @@ def has_parallel_netcdf() -> bool:
     return bool(netCDF4.__has_parallel4_support__)
 
 
+def partition_file_name(partition_id: int) -> str:
+    """Name of the file of one partition in a directory of per-partition output files."""
+    return f"part.{partition_id}.nc"
+
+
 def expected_shape(var_name: str, gpsum: int, nl: int) -> tuple[int, ...] | None:
     """
     The shape a named restart variable must have.

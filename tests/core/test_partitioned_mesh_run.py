@@ -5,7 +5,8 @@
 """The results of EBFM on a partitioned Elmer mesh do not depend on the partitioning.
 
 A serial run on the whole mesh and a run on 3 MPI ranks, one partition each, must give equal --dump-reference
-snapshots and equal restart files. The mesh spans 70 degrees north, a bin boundary of the water vapour coefficient in
+snapshots, equal restart files, and equal output files once the per-partition output files are merged
+with ebfm.io.merge. The mesh spans 70 degrees north, a bin boundary of the water vapour coefficient in
 LOOP_EBM_SWin, and its elevation rises non-linearly from south to north, so the partitions, latitude bands, differ
 in their latitude mean and in the lapse rate fitted over their own columns.
 """
@@ -43,6 +44,7 @@ _ARGS = [
     "--dump-reference",
     "reference.npz",
 ]
+
 
 requires_mpirun = pytest.mark.skipif(
     shutil.which("mpirun") is None or importlib.util.find_spec("mpi4py") is None,
@@ -116,6 +118,13 @@ def _run(workdir: Path, mesh_dir: Path, n_ranks: int, *args: str) -> dict[str, n
         return dict(reference)
 
 
+def _tool(module: str, *args) -> None:
+    """Run a module of ebfm.io standalone."""
+    cmd = [sys.executable, "-m", f"ebfm.io.{module}", *map(str, args)]
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
+    assert result.returncode == 0, f"{' '.join(cmd)} failed:\n{result.stdout}\n{result.stderr}"
+
+
 def _assert_same_variables(expected_file: Path, actual_file: Path) -> None:
     """Every variable of expected_file is in actual_file, with the same values."""
     with Dataset(expected_file) as expected, Dataset(actual_file) as actual:
@@ -139,6 +148,7 @@ def _assert_same_references(actual: dict[str, np.ndarray], expected: dict[str, n
 
 @requires_mpirun
 def test_partitioned_run_equals_serial_run(tmp_path):
+    """Every rank writes the output file of its partition; merged, they are the output file of the serial run."""
     mesh_dir = tmp_path / "MESH"
     _write_mesh(mesh_dir)
     _write_dem(tmp_path / "dem.nc")
@@ -147,6 +157,12 @@ def test_partitioned_run_equals_serial_run(tmp_path):
     partitioned = _run(tmp_path, mesh_dir, N_PARTITIONS, "--output-dir", "partitioned")
 
     _assert_same_references(partitioned, serial)
+
+    (serial_output,) = (tmp_path / "serial").glob("output_*.nc")
+    partitioned_output = tmp_path / "partitioned" / serial_output.stem
+    assert sorted(f.name for f in partitioned_output.iterdir()) == [f"part.{n}.nc" for n in (1, 2, 3)]
+    _tool("merge", partitioned_output, "-o", tmp_path / "merged.nc")
+    _assert_same_variables(serial_output, tmp_path / "merged.nc")
 
 
 @requires_mpirun

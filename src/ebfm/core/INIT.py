@@ -26,7 +26,7 @@ from .grid import (
     validate_grid,
 )
 from .comm import Comm, defaultComm
-from .restart import RestartGeometry, read_restart_file
+from .restart import RestartGeometry, partition_file_name, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -45,8 +45,7 @@ def create_restart_file_name(time: datetime) -> str:
     Returns:
         str: The generated restart file name.
     """
-    restart_file_prefix = "restart_"
-    return restart_file_prefix + iso8601(time) + ".nc"
+    return "restart_" + iso8601(time) + ".nc"
 
 
 def create_output_file_name(time: datetime) -> str:
@@ -59,8 +58,20 @@ def create_output_file_name(time: datetime) -> str:
     Returns:
         str: The generated output file name.
     """
-    output_file_prefix = "output_"
-    return output_file_prefix + iso8601(time) + ".nc"
+    return create_output_dir_name(time) + ".nc"
+
+
+def create_output_dir_name(time: datetime) -> str:
+    """
+    Name of the directory that holds the output files of the partitions of a partitioned mesh, one per partition.
+
+    Parameters:
+        time (datetime): The time to include in the directory name.
+
+    Returns:
+        str: The output file name without its suffix.
+    """
+    return "output_" + iso8601(time)
 
 
 def init_config(
@@ -113,7 +124,16 @@ def init_config(
     io = {}
 
     io["homedir"] = Path(os.getcwd())  # Home directory
-    io["outfile"] = output_config.output_dir / create_output_file_name(time_config.start_time)  # Output file
+    # With a partitioned grid, every rank writes the output file of its own partition
+    partition_id = grid_config.partition_id if grid_config.is_partitioned else None
+    if partition_id is None:
+        io["outfile"] = output_config.output_dir / create_output_file_name(time_config.start_time)
+    else:
+        io["outfile"] = (
+            output_config.output_dir
+            / create_output_dir_name(time_config.start_time)
+            / partition_file_name(partition_id)
+        )
     assert output_config.allow_overwrite or not io["outfile"].exists(), (
         f"Output file {io['outfile']} already exists! Please choose a different output directory or start "
         f"time, or pass --allow-output-overwrite to overwrite it."
@@ -128,7 +148,7 @@ def init_config(
 
         if initialize_from_restart_file:
             io["bootfilein"] = restartdir / create_restart_file_name(time_config.start_time)
-            assert io["bootfilein"].exists(), f"Restart file {io['bootfilein']} does not exist!"
+            assert io["bootfilein"].exists(), f"Restart file {io['bootfilein']} does not exist."
 
         io["bootfileout"] = restartdir / create_restart_file_name(time_config.end_time)
         assert not io["bootfileout"].exists(), (
@@ -315,12 +335,9 @@ def init_grid(grid: GridDict, config: GridConfig, comm):
             grid["lon_2D"] = input_data["lon"]
             grid["lat_2D"] = input_data["lat"]
 
-        # Columns as flat indices into the 2-D fields; in a run on several MPI ranks a contiguous block of them,
-        # the first block on rank 0. The 2-D fields stay whole: the output writer places all columns into them.
+        # Columns as flat indices into the 2-D fields. A partition of the grid has the 2-D fields of the whole grid,
+        # with only its own cells active.
         ind = np.flatnonzero(mask_2D)
-        if config.num_partitions > 1:
-            assert 1 <= config.partition_id <= config.num_partitions, f"Invalid partition id {config.partition_id}."
-            ind = np.array_split(ind, config.num_partitions)[config.partition_id - 1]
         grid["ind"] = (ind,)
         grid["column_id"] = ind
 

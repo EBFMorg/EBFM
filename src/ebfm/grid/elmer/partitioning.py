@@ -12,7 +12,7 @@ On n MPI ranks, EBFM runs on <mesh_dir>/partitioning.<n> when given --elmer-mesh
 module if it is missing and --create-partitioning is given. To create it beforehand:
 
     python -m ebfm.grid.elmer.partitioning MESH 4
-    mpirun -np 4 ebfm --elmer-mesh MESH --netcdf-dem-mesh DEM ...
+    mpirun -np 4 ebfm --elmer-mesh MESH ...
 
 The partitions carry no boundary or shared-node files, so Elmer/Ice cannot run on them. EBFM and Elmer/Ice may run on
 different partitionings, but they look for them in the same place: if both run on N ranks with one mesh directory,
@@ -32,6 +32,17 @@ from ebfm.grid.partitioning import write_directory_atomically
 def partitioning_dir(mesh_dir: Path, n_partitions: int) -> Path:
     """The directory of the partitioning of the Elmer mesh in mesh_dir into n_partitions, as ElmerGrid names it."""
     return Path(mesh_dir) / f"partitioning.{n_partitions}"
+
+
+def partition_column_ids(partitioning: Path) -> dict[int, np.ndarray]:
+    """The column ids, i.e. element ids, of every partition of a partitioning of an Elmer mesh, by partition id."""
+    element_files = {int(f.name.split(".")[1]): f for f in Path(partitioning).glob("part.*.elements")}
+    if not element_files or sorted(element_files) != list(range(1, len(element_files) + 1)):
+        raise ValueError(f"{partitioning} holds no partitions part.<i>.elements numbered from 1.")
+    return {
+        partition_id: np.loadtxt(element_files[partition_id], usecols=0, dtype=np.int64, ndmin=1)
+        for partition_id in sorted(element_files)
+    }
 
 
 def partition_elmer_mesh(mesh_dir: Path, n_partitions: int, out_dir: Path | None = None) -> Path:
