@@ -227,7 +227,7 @@ mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH/partitioning.128/ 
 
 Besides a partitioned mesh, only a MATLAB grid runs on several MPI ranks (see [Running on several MPI ranks](#running-on-several-mpi-ranks)).
 
-Note: The partitioned mesh is not included in this repository.
+Note: The partitioned mesh is not included in this repository. To create one, see [Partitioning a grid](#partitioning-a-grid).
 
 ### Getting the example data
 
@@ -269,6 +269,37 @@ The resulting mesh can then be used directly with EBFM similar to the example wi
 ```sh
 ebfm --elmer-mesh examples/greenland_mesh_v0_with_DEM/MESH --elmer-mesh-crs-epsg 3413
 ```
+
+### Partitioning a grid
+
+Two standalone modules split a grid into N partitions, each a contiguous block
+of its columns. They do not overwrite an existing partitioning, and `--output`
+writes it to another directory than the default.
+
+* `python -m ebfm.grid.elmer.partitioning MESH N` writes the partitioning of the
+  Elmer mesh `MESH` to `MESH/partitioning.N`, in the format of ElmerGrid:
+  `part.<i>.header`, `part.<i>.nodes` and `part.<i>.elements` for i = 1 to N.
+  EBFM runs on it like on a partitioned mesh written by ElmerGrid (see
+  [Mesh data](#mesh-data)):
+
+  ```sh
+  python -m ebfm.grid.elmer.partitioning examples/greenland_mesh_v0/MESH 4
+  mpirun -n 4 ebfm --elmer-mesh examples/greenland_mesh_v0/MESH/partitioning.4/ --netcdf-dem-mesh examples/BedMachineGreenland-v5_lo.nc --is-partitioned-elmer-mesh --elmer-mesh-crs-epsg 3413
+  ```
+
+  The partitions carry no boundary or shared-node files, so Elmer/Ice cannot
+  run on them.
+
+* `python -m ebfm.grid.structured.partitioning GRID N` writes the partitioning
+  of a MATLAB or NetCDF grid file `GRID.mat` or `GRID.nc` to
+  `GRID.partitioning.N/part.<i>.mat` or `part.<i>.nc` next to it. Each partition
+  is a copy of the grid file whose mask switches off the active cells of the
+  other partitions, so EBFM reads it like a grid file:
+
+  ```sh
+  python -m ebfm.grid.structured.partitioning examples/dem_and_mask.mat 4
+  ebfm --matlab-mesh examples/dem_and_mask.partitioning.4/part.1.mat
+  ```
 
 ### Working with restart files
 
