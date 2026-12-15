@@ -290,6 +290,10 @@ Restart files carry their format version in the global attribute `restart_format
 EBFM only resumes from restart files of the format version it writes.
 Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.
 
+A restart file holds its columns ordered by their ids, which it stores in the variable `column_id`: the element ids of an Elmer mesh, or the flat indices of the grid cells of a MATLAB or NetCDF mesh.
+EBFM matches the rows of the file to the columns of its grid by these ids and stops with an error if a column of the grid is missing from the file.
+Restart files without `column_id`, written by EBFM v0.9.0 or earlier, are read in the order of the grid.
+
 ### Running on several MPI ranks
 
 EBFM splits a MATLAB grid over the MPI ranks of a run (requires `pip install 'ebfm[mpi]'`):

@@ -6,9 +6,18 @@
 Single source of truth for the state carried across a restart, shared by the writer
 (`FINAL_create_restart_file`) and the loader (`INIT.init_initial_conditions`) so the two cannot
 drift apart.
+
+A restart file holds its columns ordered by their ids, and these ids in the variable `column_id`, by which a run
+matches the rows of the file to the columns of its grid.
 """
 
 from pathlib import Path
+
+import numpy as np
+from netCDF4 import Dataset
+
+# Ids of the columns the rows of a restart file belong to (grid["column_id"]); older files lack it
+COLUMN_ID_VARIABLE = "column_id"
 
 # One value per snow/firn column: shape `(gpsum,)`.
 PER_COLUMN_VARIABLES = (
@@ -132,3 +141,87 @@ def validate_all_variables_present(var_names, source: Path) -> None:
     missing = [name for name in RESTART_VARIABLES if name not in set(var_names)]
     if missing:
         raise ValueError(f"Restart file {source} is missing the required variable(s): {', '.join(missing)}.")
+
+
+def read_restart_file(path: Path, nl: int, grid) -> dict:
+    """
+    Read the rows of the grid's columns from a restart file.
+
+    The rows are matched to the columns by the `column_id` variable. The grid may hold only some of the columns of
+    the file. A file without `column_id`, written by EBFM v0.9.0 or earlier, holds the columns in the order of the
+    grid.
+
+    Parameters:
+        path (Path): Restart file to read
+        nl (int): Number of layers per column
+        grid (dict): Grid whose columns are read
+
+    Returns:
+        dict: every variable of the file except `column_id`, with the rows of the grid's columns
+
+    Raises:
+        ValueError: if the file does not match the columns
+    """
+    column_ids = np.asarray(grid["column_id"])
+    with Dataset(path, "r") as ncfile:
+        if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
+            format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)
+        else:
+            format_version = FORMAT_VERSION_WITHOUT_ATTRIBUTE
+        validate_format_version(format_version, path)
+        validate_all_variables_present(ncfile.variables, path)
+
+        if COLUMN_ID_VARIABLE in ncfile.variables:
+            file_column_ids = _values(ncfile, COLUMN_ID_VARIABLE, path)
+            n_file_columns = len(file_column_ids)
+            rows = _rows_by_column_id(file_column_ids, column_ids, path)
+        else:
+            n_file_columns = len(column_ids)
+            rows = np.arange(n_file_columns)
+
+        # Read only the range of rows that holds the grid's columns
+        first, last = (rows.min(), rows.max() + 1) if len(rows) else (0, 0)
+        variables = {}
+        for var_name, var in ncfile.variables.items():
+            if var_name == COLUMN_ID_VARIABLE:
+                continue
+            validate_variable_shape(var_name, var.shape, n_file_columns, nl, path)
+            if var.shape == ():
+                # A variable without dimensions becomes a Python scalar
+                variables[var_name] = _values(ncfile, var_name, path).item()
+            else:
+                variables[var_name] = _values(ncfile, var_name, path, slice(first, last))[rows - first]
+    return variables
+
+
+def _values(ncfile: Dataset, var_name: str, path: Path, rows: slice = slice(None)) -> np.ndarray:
+    """The values of rows of a variable of an open restart file, which must have no missing values."""
+    var = ncfile.variables[var_name]
+    # netCDF4 returns a numpy.ma.MaskedArray whenever the variable defines a fill value, regardless of whether any
+    # missing values are actually present.
+    var_data = var[:] if var.shape == () else var[rows]
+    # Restart files are expected to be fully populated. Mixing masked arrays into the simulation state is unsafe:
+    # numpy's masked-array ufuncs silently ignore `where=` when combining masks (only the data respects `where`), so
+    # masks can leak into cells they should not and snowball across timesteps. Verify the assumption holds, then drop
+    # down to a plain ndarray.
+    assert not np.ma.is_masked(
+        var_data
+    ), f"Restart variable '{var_name}' in {path} contains missing values, which is not supported."
+    if isinstance(var_data, np.ma.MaskedArray):
+        var_data = var_data.data
+    return np.asarray(var_data)
+
+
+def _rows_by_column_id(file_column_ids, column_ids, path: Path):
+    """The row of the file for each of column_ids."""
+    sorter = np.argsort(file_column_ids, kind="stable")
+    positions = np.minimum(np.searchsorted(file_column_ids, column_ids, sorter=sorter), len(sorter) - 1)
+    rows = sorter[positions]
+
+    is_missing = file_column_ids[rows] != column_ids
+    if is_missing.any():
+        raise ValueError(
+            f"Restart file {path} holds no row for {is_missing.sum()} of the {len(column_ids)} columns, e.g. for "
+            f"column id {column_ids[is_missing][0]}. It was written for a different grid."
+        )
+    return rows
