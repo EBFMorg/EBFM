@@ -11,10 +11,19 @@ A restart file holds its columns ordered by their ids, and these ids in the vari
 matches the rows of the file to the columns of its grid.
 """
 
+from enum import Enum
 from pathlib import Path
 
 import numpy as np
 from netCDF4 import Dataset
+
+
+class RestartElevation(Enum):
+    """Which surface elevation a restart continues on, if those of the restart file and the mesh differ."""
+
+    RESTART = "restart"
+    MESH = "mesh"
+
 
 # Ids of the columns the rows of a restart file belong to (grid["column_id"])
 COLUMN_ID_VARIABLE = "column_id"

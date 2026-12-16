@@ -25,7 +25,7 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
-from .restart import read_restart_file
+from .restart import RestartElevation, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -548,6 +548,17 @@ def calculate_step_sizes(az):
     return ddx, ddy
 
 
+def _check_surface_elevation_matches(grid: GridDict, restart_elevation: np.ndarray):
+    """Raise a ValueError if the surface elevation of the mesh differs from that of the restart file."""
+    n_differ = np.count_nonzero(grid["z"] != restart_elevation)
+    if n_differ > 0:
+        raise ValueError(
+            f"The surface elevation of the mesh differs from that of the restart file in {n_differ} of "
+            f"{len(restart_elevation)} columns. Use --restart-init-elevation restart to continue on the surface "
+            "elevation of the restart file, or --restart-init-elevation mesh to continue on that of the mesh."
+        )
+
+
 def init_initial_conditions(
     C,
     grid: GridDict,
@@ -555,7 +566,7 @@ def init_initial_conditions(
     time,
     column: ColumnDiscretizationConfig,
     init_with_restart_file: bool,
-    restore_elevation_from_restart: bool = False,
+    restart_init_elevation: RestartElevation | None = None,
 ):
     """
     Sets the model's initial conditions at the start of the simulation.
@@ -567,9 +578,9 @@ def init_initial_conditions(
         time (dict): Dictionary with time-related parameters (e.g. ts).
         column (ColumnDiscretizationConfig): How each column is divided into layers.
         init_with_restart_file (bool): Flag indicating whether to initialize from a restart file or set manually.
-        restore_elevation_from_restart (bool): Whether to resume on the surface elevation of the restart file,
-            i.e. grid["z"] = OUT["surface_elevation"]. Only meaningful for coupled runs, where Elmer/Ice may
-            have updated the elevation beyond the mesh/DEM value of initialization.
+        restart_init_elevation (RestartElevation | None): Which surface elevation a restart resumes on: that of
+            the restart file, i.e. grid["z"] = OUT["surface_elevation"], or that of the mesh. Needed only if the
+            two differ, e.g. after a run coupled to Elmer/Ice.
 
     Returns:
         OUT (dict): Dictionary containing model outputs initialized with default or restart file values.
@@ -577,7 +588,8 @@ def init_initial_conditions(
         OUTFILE (dict): Placeholder dictionary for output file management.
 
     Raises:
-        ValueError: if a restart file lacks a column of the grid or does not match the configured `nl`.
+        ValueError: if a restart file lacks a column of the grid or does not match the configured `nl`, or if
+            its surface elevation differs from that of the mesh and `restart_init_elevation` is not given.
     """
 
     OUT = {}  # Dictionary to hold model output variables
@@ -601,8 +613,10 @@ def init_initial_conditions(
             calendar="gregorian",
         )
 
-        if restore_elevation_from_restart:
+        if restart_init_elevation is RestartElevation.RESTART:
             grid["z"] = OUT["surface_elevation"]
+        elif restart_init_elevation is None:
+            _check_surface_elevation_matches(grid, OUT["surface_elevation"])
 
     else:
         logger.info("Initialize from manually set conditions...")
