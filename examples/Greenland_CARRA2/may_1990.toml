@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 EBFM Authors
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Greenland on the 10-km grid, forced with CARRA2 data for May 1990.
+# Run from the root of the repository: ebfm --config-file examples/Greenland_CARRA2/may_1990.toml
+# Relative paths are relative to the working directory.
+
+[mesh.netcdf]
+netcdf-mesh = "examples/Greenland_CARRA2/grid.nc"
+fill-missing-elevation = true
+
+[forcing]
+forcing-dir = "examples/Greenland_CARRA2/forcing"
+
+[time]
+start-time = "1990-05-01T00:00:00"
+end-time = "1990-06-01T00:00:00"

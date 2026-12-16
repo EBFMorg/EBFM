@@ -23,6 +23,7 @@ from ebfm.core.config import CouplingConfig, GridConfig, TimeConfig, ForcingConf
 from ebfm.core.logger import Logger, setup_logging, log_levels_map, getLogger
 from ebfm.core.restart import RestartGeometry
 from ebfm.core.cli import (
+    write_config_file_out,
     extract_active_coupling_features,
     parse_cli_args,
     resolve_numba_threads,
@@ -250,6 +251,13 @@ def _main_impl():
     validate_output_frequency_time_step_compat(args, time_config)
 
     logger.debug("Successfully completed consistency checks.")
+
+    write_config_file_out(args, ebfm_comm, logger)
+
+    if args.dry_run:
+        logger.info("Dry run: the arguments passed all checks. Stopping before the model setup.")
+        coupler.finalize()
+        return
 
     # Model setup & initialization
     time = time_config.to_dict()

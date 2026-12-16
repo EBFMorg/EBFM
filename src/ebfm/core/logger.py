@@ -44,7 +44,7 @@ def setup_logging(
     @param comm: MPI communicator to use for determining rank and size. If None, comm defaults to MPI.COMM_WORLD
                  when MPI support is available, or a serial (rank 0, size 1) stub otherwise.
     @param file: Optional path of log file. If None, no file logging is set up. If parallel run with multiple ranks,
-                 rank number is appended to filename.
+                 rank number is appended to filename. Missing folders of the path are created.
     @param file_log_level: Log level for file logging.
     @param reset_handlers: If True, remove and close existing root handlers before adding new ones.
     """
@@ -77,6 +77,7 @@ def setup_logging(
         if include_rank_info:
             file = Path(f"{file}.{comm.rank}")
 
+        Path(file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(filename=file)
         file_handler.setFormatter(log_formatter)
         file_handler.setLevel(file_log_level)

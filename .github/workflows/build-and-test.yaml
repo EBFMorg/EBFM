@@ -57,10 +57,10 @@ jobs:
           test -f Output/output_1979-01-01T00:00:00Z.nc
       - name: Run example with restart
         run: |
-          .venv/bin/ebfm --matlab-mesh examples/dem_and_mask.mat --restart-dir Reboot --output-dir Output/restart
-          test -f Reboot/restart_1979-01-02T00:00:00Z.nc
-          .venv/bin/ebfm --matlab-mesh examples/dem_and_mask.mat --restart-dir Reboot --output-dir Output/restart --restart-init --start-time "02-Jan-1979 00:00" --end-time "03-Jan-1979 00:00"
-          test -f Reboot/restart_1979-01-03T00:00:00Z.nc
+          .venv/bin/ebfm --config-file examples/matlab_restart/first_day.toml
+          test -f Output/matlab_restart/restart/restart_1979-01-02T00:00:00Z.nc
+          .venv/bin/ebfm --config-file examples/matlab_restart/second_day.toml
+          test -f Output/matlab_restart/restart/restart_1979-01-03T00:00:00Z.nc
       - name: Run example with (pseudo) coupling on an Elmer grid
         run: .venv/bin/ebfm --elmer-mesh examples/greenland_mesh_v0/MESH --elmer-mesh-crs-epsg 3413 --couple-to-icon-atmo --couple-to-icon-land --couple-to-elmer-ice --fake-coupling --no-shading --output-dir Output/elmer-coupling
       - name: Run example with elevation from Elmer/Ice XIOS output on an Elmer grid
@@ -109,4 +109,4 @@ jobs:
       - name: Run Greenland example (random forcing)
         run: .venv/bin/ebfm --netcdf-mesh examples/Greenland_CARRA2/grid.nc --fill-missing-elevation --start-time 1990-05-01T00:00:00 --end-time 1990-05-02T00:00:00 --output-dir Output/random
       - name: Run Greenland example (CARRA2 forcing)
-        run: .venv/bin/ebfm --netcdf-mesh examples/Greenland_CARRA2/grid.nc --fill-missing-elevation --forcing-dir examples/Greenland_CARRA2/forcing --start-time 1990-05-01T00:00:00 --end-time 1990-05-02T00:00:00 --output-dir Output/carra2
+        run: .venv/bin/ebfm --config-file examples/Greenland_CARRA2/may_1990.toml --end-time 1990-05-02T00:00:00 --output-dir Output/carra2

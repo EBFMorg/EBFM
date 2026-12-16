@@ -4,12 +4,14 @@
 #
 # This file was generated with the help of AI tools.
 
-"""Tests for the console log level that setup_logging() gives each MPI rank."""
+"""Tests for setup_logging(): the console log level of each MPI rank and the log file."""
 
 import io
 import logging
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 
 from ebfm.core.logger import setup_logging
 
@@ -107,6 +109,31 @@ class TestSetupLoggingConsoleLevel(unittest.TestCase):
                 )
                 self.assertEqual(stdout_levels, {logging.WARNING})
                 self.assertEqual(stderr_levels, {logging.ERROR})
+
+
+class TestSetupLoggingFile(unittest.TestCase):
+    def test_missing_folders_created(self):
+        cases = {
+            "serial run": dict(rank=0, size=1, name="ebfm.log"),
+            "rank of a parallel run": dict(rank=2, size=4, name="ebfm.log.2"),
+        }
+        for name, case in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                log_dir = Path(tmp) / "Output" / "logs"
+                root = logging.getLogger()
+                saved_handlers, saved_level = list(root.handlers), root.level
+                root.handlers.clear()
+                try:
+                    with redirect_stdout(io.StringIO()):
+                        setup_logging(comm=_FakeComm(case["rank"], case["size"]), file=log_dir / "ebfm.log")
+                        logging.getLogger("ebfm.test_logger").info("message")
+                finally:
+                    for handler in list(root.handlers):
+                        root.removeHandler(handler)
+                        handler.close()
+                    root.handlers.extend(saved_handlers)
+                    root.setLevel(saved_level)
+                self.assertIn(": message", (log_dir / case["name"]).read_text())
 
 
 if __name__ == "__main__":
