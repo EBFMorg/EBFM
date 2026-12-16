@@ -305,6 +305,12 @@ ebfm --matlab-mesh examples/dem_and_mask.mat --restart-dir examples/restart --re
 
 Note that it is necessary to provide a `--start-time` consistent with the given restart file.
 
+The legs of a run split into restarts reuse the mesh/DEM of the first leg.
+If the surface elevation changed during a leg, as it does in a run coupled to Elmer/Ice, the mesh/DEM no longer matches the restart file.
+A restart then stops with an error unless `--restart-init-elevation` chooses which of the two it continues on.
+Pass `--restart-init-elevation restart` to continue on the surface elevation of the restart file, e.g. in runs coupled to Elmer/Ice, or `--restart-init-elevation mesh` to continue on that of the mesh/DEM, e.g. after changing the DEM between restart legs.
+`--restart-init-elevation restart` is not supported with `--matlab-mesh` and `--netcdf-mesh`: their slopes, shading and output elevation come from the 2-D elevation field of the grid file, which restart files do not contain.
+
 Restart files carry their format version in the global attribute `restart_format_version`.
 EBFM only resumes from restart files of the format version it writes.
 Restart files without the attribute were written by EBFM v0.9.0 or earlier and count as format version 1.

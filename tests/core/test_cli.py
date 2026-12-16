@@ -242,6 +242,49 @@ class TestGpuOptions(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
 
+class TestRestartInitElevation(unittest.TestCase):
+    """--restart-init-elevation chooses between the elevation of the restart file and that of the mesh."""
+
+    _RESTART = ["--restart-dir", "restart/", "--restart-init"]
+
+    def test_both_choices_accepted_with_restart_init(self):
+        for choice in ("restart", "mesh"):
+            with self.subTest(choice):
+                args = _parse(*self._RESTART, "--restart-init-elevation", choice, base=_ELMER)
+                self.assertEqual(args.restart_init_elevation, choice)
+
+    def test_no_choice_by_default(self):
+        self.assertIsNone(_parse(*self._RESTART).restart_init_elevation)
+
+    def test_unknown_choice_rejected(self):
+        with self.assertRaises(SystemExit) as ctx:
+            _parse(*self._RESTART, "--restart-init-elevation", "dem")
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_rejected_without_restart_init(self):
+        with self.assertRaises(SystemExit) as ctx:
+            _parse("--restart-init-elevation", "restart")
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_restart_rejected_on_grids_with_a_2d_elevation_field(self):
+        # Slopes, shading and the output elevation of these grids come from a 2-D field restart files lack.
+        for name, base in {"--matlab-mesh": _MATLAB, "--netcdf-mesh": _CARRA2}.items():
+            with self.subTest(name):
+                with self.assertRaises(SystemExit) as ctx:
+                    _parse(*self._RESTART, "--restart-init-elevation", "restart", base=base)
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_restart_accepted_on_an_elmer_mesh(self):
+        args = _parse(*self._RESTART, "--restart-init-elevation", "restart", base=_ELMER)
+        self.assertEqual(args.restart_init_elevation, "restart")
+
+    def test_mesh_accepted_on_every_grid(self):
+        for name, base in {"--matlab-mesh": _MATLAB, "--netcdf-mesh": _CARRA2, "--elmer-mesh": _ELMER}.items():
+            with self.subTest(name):
+                args = _parse(*self._RESTART, "--restart-init-elevation", "mesh", base=base)
+                self.assertEqual(args.restart_init_elevation, "mesh")
+
+
 class TestMpiLauncherWithoutMpi4py(unittest.TestCase):
     """Started by an MPI launcher on several processes, EBFM needs mpi4py; otherwise every process runs serially."""
 

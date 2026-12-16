@@ -18,6 +18,7 @@ from pyproj import Geod, Transformer
 from ebfm.core import INIT
 from ebfm.core.INIT import init_config, init_grid, init_initial_conditions
 from ebfm.core.FINAL_create_restart_file import main as write_restart_file
+from ebfm.core.restart import RestartElevation
 from ebfm.core.cli import parse_cli_args
 from ebfm.core.comm import defaultComm
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
@@ -48,9 +49,14 @@ def _make_grid(number_of_columns: int = GPSUM) -> dict:
     """A minimal grid carrying `number_of_columns` columns.
 
     `init_initial_conditions` derives the column count from the grid via
-    `ebfm.core.grid.number_of_columns`, so the mask is what sets it.
+    `ebfm.core.grid.number_of_columns`, so the mask is what sets it. The surface elevation
+    matches that of the restart files built from `_build_out_dict`.
     """
-    return {"mask": np.ones(number_of_columns, dtype=bool), "column_id": np.arange(number_of_columns)}
+    return {
+        "mask": np.ones(number_of_columns, dtype=bool),
+        "column_id": np.arange(number_of_columns),
+        "z": np.full(number_of_columns, 1.0),
+    }
 
 
 def _build_out_dict() -> dict:
@@ -144,17 +150,15 @@ class TestInitFromRestartFile(unittest.TestCase):
             init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
 
 
-class TestRestoreElevationFromRestart(unittest.TestCase):
-    """`grid["z"]` resumes on the elevation of the restart file only when the restart follows a coupled run.
+class TestRestartInitElevation(unittest.TestCase):
+    """`restart_init_elevation` chooses the surface elevation a restart resumes on: restart file or mesh.
 
-    Elmer/Ice may update the surface elevation beyond the mesh/DEM value of initialization; a restart of
-    such a run continues on that elevation. Uncoupled runs keep the mesh/DEM elevation, which is what
-    they had when the restart file was written, so the flag defaults to off and `main.py` sets it from
-    `coupler.has_coupling_to("elmer_ice")`.
+    Elmer/Ice may have moved the surface away from the mesh, or the mesh may have changed between restart legs.
+    Without a choice, a restart stops if the two differ.
     """
 
     RESTORED_ELEVATION = 123.0
-    INIT_ELEVATION = 500.0
+    MESH_ELEVATION = 500.0
 
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -170,8 +174,8 @@ class TestRestoreElevationFromRestart(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def _init(self, restore_elevation_from_restart):
-        grid = {**_make_grid(), "z": np.full((GPSUM,), self.INIT_ELEVATION)}
+    def _init(self, mesh_elevation, restart_init_elevation):
+        grid = {**_make_grid(), "z": mesh_elevation}
         init_initial_conditions(
             {"alb_ice": 0.5},
             grid,
@@ -179,23 +183,38 @@ class TestRestoreElevationFromRestart(unittest.TestCase):
             {},
             _make_column(),
             init_with_restart_file=True,
-            restore_elevation_from_restart=restore_elevation_from_restart,
+            restart_init_elevation=restart_init_elevation,
         )
         return grid
 
-    def test_coupled_restart_restores_the_surface_elevation(self):
-        grid = self._init(restore_elevation_from_restart=True)
+    def test_restart_takes_the_surface_elevation_of_the_restart_file(self):
+        grid = self._init(np.full((GPSUM,), self.MESH_ELEVATION), RestartElevation.RESTART)
 
         np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.RESTORED_ELEVATION))
 
-    def test_uncoupled_restart_keeps_the_mesh_dem_elevation(self):
-        grid = self._init(restore_elevation_from_restart=False)
+    def test_mesh_keeps_the_surface_elevation_of_the_mesh(self):
+        grid = self._init(np.full((GPSUM,), self.MESH_ELEVATION), RestartElevation.MESH)
 
-        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.INIT_ELEVATION))
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.MESH_ELEVATION))
 
-    def test_restore_is_a_noop_on_a_cold_start(self):
-        # The flag only matters in the restart branch; a cold start sets z from the grid as always.
-        grid = {**_make_grid(), "z": np.full((GPSUM,), self.INIT_ELEVATION)}
+    def test_matching_mesh_is_accepted_without_a_choice(self):
+        grid = self._init(np.full((GPSUM,), self.RESTORED_ELEVATION), restart_init_elevation=None)
+
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.RESTORED_ELEVATION))
+
+    def test_differing_mesh_is_rejected_without_a_choice(self):
+        mesh_elevation = np.full((GPSUM,), self.RESTORED_ELEVATION)
+        mesh_elevation[:2] = self.MESH_ELEVATION
+
+        with self.assertRaises(ValueError) as ctx:
+            self._init(mesh_elevation, restart_init_elevation=None)
+
+        self.assertIn(f"in 2 of {GPSUM} columns", str(ctx.exception))
+        self.assertIn("--restart-init-elevation restart", str(ctx.exception))
+        self.assertIn("--restart-init-elevation mesh", str(ctx.exception))
+
+    def test_cold_start_keeps_the_grid_elevation(self):
+        grid = {**_make_grid(), "z": np.full((GPSUM,), self.MESH_ELEVATION)}
         init_initial_conditions(
             {"alb_ice": 0.5, "Dice": 917.0, "alb_fresh": 0.9},
             grid,
@@ -203,10 +222,9 @@ class TestRestoreElevationFromRestart(unittest.TestCase):
             {"ts": 0.0},
             _make_column(),
             init_with_restart_file=False,
-            restore_elevation_from_restart=True,
         )
 
-        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.INIT_ELEVATION))
+        np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.MESH_ELEVATION))
 
 
 class TestInitialLayers(unittest.TestCase):

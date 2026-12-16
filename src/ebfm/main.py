@@ -21,6 +21,7 @@ from ebfm.core.comm.gather import ColumnGather
 from ebfm.core.grid import validate_grid_distribution
 from ebfm.core.config import CouplingConfig, GridConfig, TimeConfig, ForcingConfig, OutputConfig
 from ebfm.core.logger import Logger, setup_logging, log_levels_map, getLogger
+from ebfm.core.restart import RestartElevation
 from ebfm.core.cli import (
     extract_active_coupling_features,
     parse_cli_args,
@@ -277,7 +278,9 @@ def _main_impl():
         time,
         column,
         init_with_restart_file=args.restart_init,
-        restore_elevation_from_restart=coupler.has_coupling_to("elmer_ice"),
+        restart_init_elevation=(
+            None if args.restart_init_elevation is None else RestartElevation(args.restart_init_elevation)
+        ),
     )
 
     coupler.setup(grid, time_config)
