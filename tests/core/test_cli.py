@@ -242,28 +242,28 @@ class TestGpuOptions(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
 
 
-class TestRestartInitElevation(unittest.TestCase):
-    """--restart-init-elevation chooses between the elevation of the restart file and that of the mesh."""
+class TestRestartInitGeometry(unittest.TestCase):
+    """--restart-init-geometry chooses between the mask and elevation of the restart file and those of the mesh."""
 
     _RESTART = ["--restart-dir", "restart/", "--restart-init"]
 
     def test_both_choices_accepted_with_restart_init(self):
         for choice in ("restart", "mesh"):
             with self.subTest(choice):
-                args = _parse(*self._RESTART, "--restart-init-elevation", choice, base=_ELMER)
-                self.assertEqual(args.restart_init_elevation, choice)
+                args = _parse(*self._RESTART, "--restart-init-geometry", choice, base=_ELMER)
+                self.assertEqual(args.restart_init_geometry, choice)
 
     def test_no_choice_by_default(self):
-        self.assertIsNone(_parse(*self._RESTART).restart_init_elevation)
+        self.assertIsNone(_parse(*self._RESTART).restart_init_geometry)
 
     def test_unknown_choice_rejected(self):
         with self.assertRaises(SystemExit) as ctx:
-            _parse(*self._RESTART, "--restart-init-elevation", "dem")
+            _parse(*self._RESTART, "--restart-init-geometry", "dem")
         self.assertEqual(ctx.exception.code, 2)
 
     def test_rejected_without_restart_init(self):
         with self.assertRaises(SystemExit) as ctx:
-            _parse("--restart-init-elevation", "restart")
+            _parse("--restart-init-geometry", "restart")
         self.assertEqual(ctx.exception.code, 2)
 
     def test_restart_rejected_on_grids_with_a_2d_elevation_field(self):
@@ -271,18 +271,18 @@ class TestRestartInitElevation(unittest.TestCase):
         for name, base in {"--matlab-mesh": _MATLAB, "--netcdf-mesh": _CARRA2}.items():
             with self.subTest(name):
                 with self.assertRaises(SystemExit) as ctx:
-                    _parse(*self._RESTART, "--restart-init-elevation", "restart", base=base)
+                    _parse(*self._RESTART, "--restart-init-geometry", "restart", base=base)
                 self.assertEqual(ctx.exception.code, 2)
 
     def test_restart_accepted_on_an_elmer_mesh(self):
-        args = _parse(*self._RESTART, "--restart-init-elevation", "restart", base=_ELMER)
-        self.assertEqual(args.restart_init_elevation, "restart")
+        args = _parse(*self._RESTART, "--restart-init-geometry", "restart", base=_ELMER)
+        self.assertEqual(args.restart_init_geometry, "restart")
 
     def test_mesh_accepted_on_every_grid(self):
         for name, base in {"--matlab-mesh": _MATLAB, "--netcdf-mesh": _CARRA2, "--elmer-mesh": _ELMER}.items():
             with self.subTest(name):
-                args = _parse(*self._RESTART, "--restart-init-elevation", "mesh", base=base)
-                self.assertEqual(args.restart_init_elevation, "mesh")
+                args = _parse(*self._RESTART, "--restart-init-geometry", "mesh", base=base)
+                self.assertEqual(args.restart_init_geometry, "mesh")
 
 
 class TestMpiLauncherWithoutMpi4py(unittest.TestCase):

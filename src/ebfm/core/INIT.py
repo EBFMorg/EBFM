@@ -25,7 +25,7 @@ from .grid import (
     number_of_columns,
     validate_grid,
 )
-from .restart import RestartElevation, read_restart_file
+from .restart import RestartGeometry, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
 
@@ -548,14 +548,16 @@ def calculate_step_sizes(az):
     return ddx, ddy
 
 
-def _check_surface_elevation_matches(grid: GridDict, restart_elevation: np.ndarray):
-    """Raise a ValueError if the surface elevation of the mesh differs from that of the restart file."""
-    n_differ = np.count_nonzero(grid["z"] != restart_elevation)
-    if n_differ > 0:
+def _check_mesh_matches_restart(grid: GridDict, restart_mask: np.ndarray, restart_elevation: np.ndarray):
+    """Raise a ValueError if the glacier mask or the surface elevation of the mesh differ from the restart file."""
+    n_mask_differ = np.count_nonzero(grid["mask"] != restart_mask)
+    n_elevation_differ = np.count_nonzero(grid["z"] != restart_elevation)
+    if n_mask_differ > 0 or n_elevation_differ > 0:
         raise ValueError(
-            f"The surface elevation of the mesh differs from that of the restart file in {n_differ} of "
-            f"{len(restart_elevation)} columns. Use --restart-init-elevation restart to continue on the surface "
-            "elevation of the restart file, or --restart-init-elevation mesh to continue on that of the mesh."
+            f"The glacier mask of the mesh differs from that of the restart file in {n_mask_differ} and the surface "
+            f"elevation in {n_elevation_differ} of {len(restart_elevation)} columns. Use --restart-init-geometry "
+            "restart to continue on the glacier mask and surface elevation of the restart file, or "
+            "--restart-init-geometry mesh to continue on those of the mesh."
         )
 
 
@@ -566,7 +568,7 @@ def init_initial_conditions(
     time,
     column: ColumnDiscretizationConfig,
     init_with_restart_file: bool,
-    restart_init_elevation: RestartElevation | None = None,
+    restart_init_geometry: RestartGeometry | None = None,
 ):
     """
     Sets the model's initial conditions at the start of the simulation.
@@ -578,9 +580,10 @@ def init_initial_conditions(
         time (dict): Dictionary with time-related parameters (e.g. ts).
         column (ColumnDiscretizationConfig): How each column is divided into layers.
         init_with_restart_file (bool): Flag indicating whether to initialize from a restart file or set manually.
-        restart_init_elevation (RestartElevation | None): Which surface elevation a restart resumes on: that of
-            the restart file, i.e. grid["z"] = OUT["surface_elevation"], or that of the mesh. Needed only if the
-            two differ, e.g. after a run coupled to Elmer/Ice.
+        restart_init_geometry (RestartGeometry | None): Which glacier mask and surface elevation a restart
+            resumes on: those of the restart file, i.e. grid["mask"] = OUT["mask"] and
+            grid["z"] = OUT["surface_elevation"], or those of the mesh. Needed only if the two differ, e.g. after a
+            run coupled to Elmer/Ice.
 
     Returns:
         OUT (dict): Dictionary containing model outputs initialized with default or restart file values.
@@ -589,7 +592,7 @@ def init_initial_conditions(
 
     Raises:
         ValueError: if a restart file lacks a column of the grid or does not match the configured `nl`, or if
-            its surface elevation differs from that of the mesh and `restart_init_elevation` is not given.
+            its surface elevation differs from that of the mesh and `restart_init_geometry` is not given.
     """
 
     OUT = {}  # Dictionary to hold model output variables
@@ -613,10 +616,12 @@ def init_initial_conditions(
             calendar="gregorian",
         )
 
-        if restart_init_elevation is RestartElevation.RESTART:
+        OUT["mask"] = OUT["mask"].astype(bool)
+        if restart_init_geometry is RestartGeometry.RESTART:
+            grid["mask"] = OUT["mask"]
             grid["z"] = OUT["surface_elevation"]
-        elif restart_init_elevation is None:
-            _check_surface_elevation_matches(grid, OUT["surface_elevation"])
+        elif restart_init_geometry is None:
+            _check_mesh_matches_restart(grid, OUT["mask"], OUT["surface_elevation"])
 
     else:
         logger.info("Initialize from manually set conditions...")

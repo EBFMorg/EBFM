@@ -18,7 +18,7 @@ from pyproj import Geod, Transformer
 from ebfm.core import INIT
 from ebfm.core.INIT import init_config, init_grid, init_initial_conditions
 from ebfm.core.FINAL_create_restart_file import main as write_restart_file
-from ebfm.core.restart import RestartElevation
+from ebfm.core.restart import RestartGeometry
 from ebfm.core.cli import parse_cli_args
 from ebfm.core.comm import defaultComm
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
@@ -73,6 +73,7 @@ def _build_out_dict() -> dict:
         "timelastsnow": np.array([datetime(1979, 1, 1, tzinfo=timezone.utc)] * GPSUM),
         "alb_snow": np.full((GPSUM,), 1.0),
         "surface_elevation": np.full((GPSUM,), 1.0),
+        "mask": np.ones((GPSUM,), dtype=bool),
         "x": np.arange(GPSUM, dtype=np.int32),
         "y": np.arange(GPSUM, dtype=np.int32),
     }
@@ -150,13 +151,16 @@ class TestInitFromRestartFile(unittest.TestCase):
             init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
 
 
-class TestRestartInitElevation(unittest.TestCase):
-    """`restart_init_elevation` chooses the surface elevation a restart resumes on: restart file or mesh.
+class TestRestartInitGeometry(unittest.TestCase):
+    """`restart_init_geometry` chooses the glacier mask and surface elevation a restart resumes on: restart file
+    or mesh.
 
-    Elmer/Ice may have moved the surface away from the mesh, or the mesh may have changed between restart legs.
-    Without a choice, a restart stops if the two differ.
+    Elmer/Ice may have moved the surface and the mask away from the mesh, or the mesh may have changed between restart
+    legs. Without a choice, a restart stops if the two differ.
     """
 
+    RESTORED_MASK = np.array([True, False, True, False, False])
+    MESH_MASK = np.ones((GPSUM,), dtype=bool)
     RESTORED_ELEVATION = 123.0
     MESH_ELEVATION = 500.0
 
@@ -164,6 +168,7 @@ class TestRestartInitElevation(unittest.TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
         out = _build_out_dict()
+        out["mask"] = self.RESTORED_MASK
         out["surface_elevation"] = np.full((GPSUM,), self.RESTORED_ELEVATION)
         write_restart_file(
             out,
@@ -174,8 +179,8 @@ class TestRestartInitElevation(unittest.TestCase):
     def tearDown(self):
         self.tmpdir.cleanup()
 
-    def _init(self, mesh_elevation, restart_init_elevation):
-        grid = {**_make_grid(), "z": mesh_elevation}
+    def _init(self, mesh_mask, mesh_elevation, restart_init_geometry):
+        grid = {**_make_grid(), "mask": mesh_mask, "z": mesh_elevation}
         init_initial_conditions(
             {"alb_ice": 0.5},
             grid,
@@ -183,38 +188,46 @@ class TestRestartInitElevation(unittest.TestCase):
             {},
             _make_column(),
             init_with_restart_file=True,
-            restart_init_elevation=restart_init_elevation,
+            restart_init_geometry=restart_init_geometry,
         )
         return grid
 
-    def test_restart_takes_the_surface_elevation_of_the_restart_file(self):
-        grid = self._init(np.full((GPSUM,), self.MESH_ELEVATION), RestartElevation.RESTART)
+    def test_restart_takes_the_mask_and_surface_elevation_of_the_restart_file(self):
+        grid = self._init(self.MESH_MASK, np.full((GPSUM,), self.MESH_ELEVATION), RestartGeometry.RESTART)
 
+        self.assertEqual(grid["mask"].dtype, bool)
+        np.testing.assert_array_equal(grid["mask"], self.RESTORED_MASK)
         np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.RESTORED_ELEVATION))
 
-    def test_mesh_keeps_the_surface_elevation_of_the_mesh(self):
-        grid = self._init(np.full((GPSUM,), self.MESH_ELEVATION), RestartElevation.MESH)
+    def test_mesh_keeps_the_mask_and_surface_elevation_of_the_mesh(self):
+        grid = self._init(self.MESH_MASK, np.full((GPSUM,), self.MESH_ELEVATION), RestartGeometry.MESH)
 
+        np.testing.assert_array_equal(grid["mask"], self.MESH_MASK)
         np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.MESH_ELEVATION))
 
     def test_matching_mesh_is_accepted_without_a_choice(self):
-        grid = self._init(np.full((GPSUM,), self.RESTORED_ELEVATION), restart_init_elevation=None)
+        grid = self._init(self.RESTORED_MASK, np.full((GPSUM,), self.RESTORED_ELEVATION), restart_init_geometry=None)
 
+        np.testing.assert_array_equal(grid["mask"], self.RESTORED_MASK)
         np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.RESTORED_ELEVATION))
 
     def test_differing_mesh_is_rejected_without_a_choice(self):
-        mesh_elevation = np.full((GPSUM,), self.RESTORED_ELEVATION)
-        mesh_elevation[:2] = self.MESH_ELEVATION
+        cases = {
+            "elevation": (self.RESTORED_MASK, [self.MESH_ELEVATION] * 2 + [self.RESTORED_ELEVATION] * 3, "0", "2"),
+            "mask": (self.MESH_MASK, [self.RESTORED_ELEVATION] * GPSUM, "3", "0"),
+        }
+        for name, (mesh_mask, mesh_elevation, n_mask_differ, n_elevation_differ) in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(ValueError) as ctx:
+                    self._init(mesh_mask, np.array(mesh_elevation), restart_init_geometry=None)
 
-        with self.assertRaises(ValueError) as ctx:
-            self._init(mesh_elevation, restart_init_elevation=None)
+                message = str(ctx.exception)
+                self.assertIn(f"in {n_mask_differ} and the surface elevation in {n_elevation_differ} of", message)
+                self.assertIn("--restart-init-geometry restart", message)
+                self.assertIn("--restart-init-geometry mesh", message)
 
-        self.assertIn(f"in 2 of {GPSUM} columns", str(ctx.exception))
-        self.assertIn("--restart-init-elevation restart", str(ctx.exception))
-        self.assertIn("--restart-init-elevation mesh", str(ctx.exception))
-
-    def test_cold_start_keeps_the_grid_elevation(self):
-        grid = {**_make_grid(), "z": np.full((GPSUM,), self.MESH_ELEVATION)}
+    def test_cold_start_keeps_the_grid_mask_and_elevation(self):
+        grid = {**_make_grid(), "mask": self.MESH_MASK, "z": np.full((GPSUM,), self.MESH_ELEVATION)}
         init_initial_conditions(
             {"alb_ice": 0.5, "Dice": 917.0, "alb_fresh": 0.9},
             grid,
@@ -224,6 +237,7 @@ class TestRestartInitElevation(unittest.TestCase):
             init_with_restart_file=False,
         )
 
+        np.testing.assert_array_equal(grid["mask"], self.MESH_MASK)
         np.testing.assert_array_equal(grid["z"], np.full((GPSUM,), self.MESH_ELEVATION))
 
 

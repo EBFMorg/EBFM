@@ -18,8 +18,9 @@ import numpy as np
 from netCDF4 import Dataset
 
 
-class RestartElevation(Enum):
-    """Which surface elevation a restart continues on, if those of the restart file and the mesh differ."""
+class RestartGeometry(Enum):
+    """Which glacier mask and surface elevation a restart continues on, if those of the restart file and the mesh
+    differ."""
 
     RESTART = "restart"
     MESH = "mesh"
@@ -36,6 +37,7 @@ PER_COLUMN_VARIABLES = (
     "timelastsnow_netCDF",
     "alb_snow",
     "surface_elevation",
+    "mask",
     "x",
     "y",
 )
@@ -50,7 +52,7 @@ RESTART_VARIABLES = PER_LAYER_VARIABLES + PER_COLUMN_VARIABLES
 # resume from a file of the previous format. Files without the attribute were written before it existed (EBFM v0.9.0
 # or earlier) and have format 1.
 FORMAT_VERSION_ATTRIBUTE = "restart_format_version"
-RESTART_FORMAT_VERSION = 2
+RESTART_FORMAT_VERSION = 3
 FORMAT_VERSION_WITHOUT_ATTRIBUTE = 1
 
 
