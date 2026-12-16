@@ -27,7 +27,7 @@ from ebfm.core.comm import mpi_available
 from ebfm.core.config import Calendar, FieldValidationLevel, GridConfig, DEFAULT_TZ, iso8601
 from ebfm.core.grid import GridInputType
 from ebfm.core.logger import log_levels_map
-from ebfm.core.restart import RestartElevation
+from ebfm.core.restart import RestartGeometry
 import ebfm.grid.elmer.partitioning as elmer_partitioning
 
 # Module-level parser reference, set by parse_cli_args().
@@ -272,11 +272,12 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     )
 
     input_group.add_argument(
-        "--restart-init-elevation",
-        choices=[elevation.value for elevation in RestartElevation],
-        help="With --restart-init, continue on the surface elevation of the restart file ('restart') or of the "
-        "mesh ('mesh'). The two differ if a restart leg reuses the mesh of an earlier leg in which the surface "
-        "changed, as it does in a run coupled to Elmer/Ice. Without this option, a restart stops if they differ. "
+        "--restart-init-geometry",
+        choices=[geometry.value for geometry in RestartGeometry],
+        help="With --restart-init, continue on the glacier mask and surface elevation of the restart file "
+        "('restart') or of the mesh ('mesh'). The two differ if a restart leg reuses the mesh of an earlier leg in "
+        "which the surface changed, as it does in a run coupled to Elmer/Ice. Without this option, a restart stops "
+        "if they differ. "
         f"'restart' is not supported with {mesh_opts[GridInputType.MATLAB]} and "
         f"{mesh_opts[GridInputType.NETCDF]}.",
     )
@@ -524,18 +525,18 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     if args.gpu_vendor != "auto" and not args.with_gpu:
         parser.error("--gpu-vendor requires --with-gpu.")
 
-    if args.restart_init_elevation is not None and not args.restart_init:
-        parser.error("--restart-init-elevation requires --restart-init.")
+    if args.restart_init_geometry is not None and not args.restart_init:
+        parser.error("--restart-init-geometry requires --restart-init.")
 
     raster_grid_types = (GridInputType.MATLAB, GridInputType.NETCDF)
     raster_grid_type = next(
         (t for t in raster_grid_types if getattr(args, GridConfig.mesh_arg_dests[t], None) is not None), None
     )
-    if args.restart_init_elevation == RestartElevation.RESTART.value and raster_grid_type is not None:
+    if args.restart_init_geometry == RestartGeometry.RESTART.value and raster_grid_type is not None:
         parser.error(
-            f"--restart-init-elevation restart is not supported with {mesh_opts[raster_grid_type]}: slopes, "
+            f"--restart-init-geometry restart is not supported with {mesh_opts[raster_grid_type]}: slopes, "
             "shading and the output elevation come from the 2-D elevation field of the grid file, which restart "
-            "files do not contain. Use --restart-init-elevation mesh."
+            "files do not contain. Use --restart-init-geometry mesh."
         )
 
     if not hasattr(args, "local_group_label"):

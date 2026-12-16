@@ -21,7 +21,7 @@ from ebfm.core.comm.gather import ColumnGather
 from ebfm.core.grid import validate_grid_distribution
 from ebfm.core.config import CouplingConfig, GridConfig, TimeConfig, ForcingConfig, OutputConfig
 from ebfm.core.logger import Logger, setup_logging, log_levels_map, getLogger
-from ebfm.core.restart import RestartElevation
+from ebfm.core.restart import RestartGeometry
 from ebfm.core.cli import (
     extract_active_coupling_features,
     parse_cli_args,
@@ -278,8 +278,8 @@ def _main_impl():
         time,
         column,
         init_with_restart_file=args.restart_init,
-        restart_init_elevation=(
-            None if args.restart_init_elevation is None else RestartElevation(args.restart_init_elevation)
+        restart_init_geometry=(
+            None if args.restart_init_geometry is None else RestartGeometry(args.restart_init_geometry)
         ),
     )
 
@@ -431,11 +431,12 @@ def _main_impl():
             # IN['dhdx'] = data_from_elmer('dhdx')
             # IN['dhdy'] = data_from_elmer('dhdy')
 
-        # Needed by FINAL_create_restart_file.main. The grid carries the elevation of the current
-        # time step, whether it was read during initialization or received from Elmer/Ice just above.
+        # Needed by FINAL_create_restart_file.main. The grid carries the mask and elevation of the current
+        # time step, whether they were read during initialization or received from Elmer/Ice just above.
         OUT["x"] = grid["x"]
         OUT["y"] = grid["y"]
         OUT["surface_elevation"] = grid["z"]
+        OUT["mask"] = grid["mask"]
 
         # Write output to files (for unpartitioned grids only; see the warning emitted before the time loop)
         # TODO: partitioned output should be supported in a dedicated parallel-safe writer.

@@ -41,6 +41,8 @@ def main(OUT, io, column_ids: np.ndarray):
     column_ids = np.asarray(column_ids)
     order = np.argsort(column_ids, kind="stable")
     variables = {var_name: np.asarray(OUT[var_name])[order] for var_name in RESTART_VARIABLES}
+    # netCDF has no boolean type
+    variables["mask"] = variables["mask"].astype(np.int8)
     variables[COLUMN_ID_VARIABLE] = column_ids[order]
 
     os.makedirs(Path(io["bootfileout"]).parent, exist_ok=True)
