@@ -263,6 +263,8 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
     Structured grids are written on dimensions (time, y, x). Unstructured grids are written on dimensions
     (time, cell), with optional mesh topology if grid["mesh"] is available.
 
+    Without any output variable, no file is written.
+
     Collective over distribution.comm: each rank accumulates its own columns, and the file holds the columns of all
     ranks, as the file of a run on a single rank. With a netCDF library with parallel support, the ranks move their
     columns to blocks of the file and write them together. Otherwise, rank 0 gathers the columns of all ranks and
@@ -270,48 +272,10 @@ def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistributi
     """
     # Specify variables to be written
     if is_first_time_step(t):
-        OUTFILE["varsout"] = [
-            ["smb", "m w.e.", "sum", "Climatic mass balance"],
-            ["Tsurf", "K", "mean", "Surface temperature"],
-            ["climT", "K", "mean", "Air temperature"],
-            ["climP", "m w.e.", "sum", "Precipitation"],
-            ["climC", "fraction", "mean", "Cloud cover"],
-            ["climRH", "fraction", "mean", "Relative humidity"],
-            ["climWS", "m s-1", "mean", "Wind speed"],
-            ["climPres", "Pa", "mean", "Air pressure"],
-            ["climrain", "m w.e.", "sum", "Rainfall"],
-            ["climsnow", "m w.e.", "sum", "Snowfall"],
-            ["snowmass", "m w.e.", "mean", "Snow mass"],
-            ["smb_cumulative", "m w.e.", "mean", "Cumulative mass balance"],
-            ["melt", "m w.e.", "sum", "Melt"],
-            ["refr", "m w.e.", "sum", "Refreezing"],
-            ["runoff", "m w.e.", "sum", "Runoff"],
-            ["runoff_surf", "m w.e.", "sum", "Surface runoff"],
-            ["runoff_slush", "m w.e.", "sum", "Slush runoff"],
-            ["SWin", "W m^-2", "mean", "Incoming SW radiation"],
-            ["SWout", "W m^-2", "mean", "Reflected SW radiation"],
-            ["LWin", "W m^-2", "mean", "Incoming LW radiation"],
-            ["LWout", "W m^-2", "mean", "Outgoing LW radiation"],
-            ["SHF", "W m^-2", "mean", "Sensible heat flux"],
-            ["LHF", "W m^-2", "mean", "Latent heat flux"],
-            ["GHF", "W m^-2", "mean", "Subsurface heat flux"],
-            ["surfH", "m", "sample", "Surface height"],
-            ["albedo", "fraction", "mean", "Albedo"],
-            ["shade", "fraction", "mean", "Shading (0=not shaded, 1=shaded)"],
-            ["subD", "kg m^-3", "sample", "Density"],
-            ["subT", "K", "sample", "Temperature"],
-            ["subS", "mm w.e.", "sample", "Slush water content"],
-            ["subW", "mm w.e.", "sample", "Irreducible water"],
-            ["subZ", "m", "sample", "Layer thickness"],
-        ]
-        if "ebm_diagnostics" in OUT:
-            # Coupled to ICON-Land: Tsurf/melt are taken from ICON-Land, EBFM's own energy
-            # balance is kept as a diagnostic
-            OUTFILE["varsout"] += [
-                ["ebm_Tsurf", "K", "mean", "Surface temperature of EBFM's own energy balance"],
-                ["ebm_melt", "m w.e.", "sum", "Melt of EBFM's own energy balance"],
-                ["ebm_Emelt", "W m^-2", "mean", "Melt energy of EBFM's own energy balance"],
-            ]
+        OUTFILE["varsout"] = io["output_fields"]
+
+    if not OUTFILE["varsout"]:
+        return io, OUTFILE
 
     # Update OUTFILE.TEMP with variables to be stored
     for entry in OUTFILE["varsout"]:

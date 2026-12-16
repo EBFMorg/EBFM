@@ -44,6 +44,7 @@ diagnostics_logger = getLogger("ebfm.diagnostics")
 
 # Whether EBFM's own surface energy balance is evaluated while ICON-Land provides the one that
 # drives the model, to be compared with it (OUT["ebm_diagnostics"], written to the output as ebm_*).
+# If False, runs coupled to ICON-Land must leave out these fields, e.g. via --skip-output-fields.
 # TODO: make this a command line option.
 COMPUTE_EBM_DIAGNOSTICS = True
 
@@ -252,8 +253,11 @@ def _main_impl():
 
     # Model setup & initialization
     time = time_config.to_dict()
+    output_config = OutputConfig(args)
+    if not output_config.output_fields:
+        logger.warning("No output fields are selected, so this run writes no output file.")
     grid, io, phys, column = INIT.init_config(
-        time_config, grid_config, OutputConfig(args), args.restart_dir, args.restart_init
+        time_config, grid_config, output_config, args.restart_dir, args.restart_init
     )
 
     set_random_seed(logger, args.random_seed, ebfm_comm)
@@ -275,10 +279,15 @@ def _main_impl():
             f"{ebfm_comm.size} ranks every time step."
         )
 
-    if distribution.is_parallel and distribution.is_root and not has_parallel_netcdf():
-        files = "the output file and the restart file" if io["writebootfile"] else "the output file"
+    files = []
+    if output_config.output_fields:
+        files.append("the output file")
+    if io["writebootfile"]:
+        files.append("the restart file")
+    if files and distribution.is_parallel and distribution.is_root and not has_parallel_netcdf():
         logger.warning(
-            f"netCDF4 has no parallel support, so rank 0 gathers the columns of all ranks and writes {files} alone. "
+            "netCDF4 has no parallel support, so rank 0 gathers the columns of all ranks and writes "
+            f"{' and '.join(files)} alone. "
             "Install netCDF4 built against a netCDF-C library with parallel support to write from all ranks."
         )
 
@@ -299,7 +308,7 @@ def _main_impl():
 
     # Warn once up front, rather than every timestep, about output that is written but not covered by tests.
     is_coupled = not isinstance(coupler, ebfm.coupling.NoneCoupler)
-    if is_coupled or grid["is_unstructured"]:
+    if output_config.output_fields and (is_coupled or grid["is_unstructured"]):
         # TODO: see https://github.com/EBFMorg/EBFM/issues/176
         logger.warning(
             "Writing output to file is only tested for uncoupled runs on a structured grid; "

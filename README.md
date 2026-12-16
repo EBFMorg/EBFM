@@ -142,6 +142,24 @@ ebfm --netcdf-mesh examples/Greenland_CARRA2/grid.nc --fill-missing-elevation --
 ebfm --config-file run.toml
 ```
 
+### Output fields
+
+By default, EBFM writes all its output fields. `--output-fields` selects the fields to write, `--skip-output-fields` writes all fields except the given ones. Both reduce the size of the output file and cannot be combined. `ebfm --help` lists the names of the fields; the fields `ebm_*` are only available with `--couple-to-icon-land`. The time and the grid are always written:
+
+```sh
+ebfm --matlab-mesh examples/dem_and_mask.mat --output-fields smb,Tsurf,subT
+ebfm --matlab-mesh examples/dem_and_mask.mat --skip-output-fields melt,subT
+```
+
+In a configuration file, the fields are an array:
+
+```toml
+[output]
+skip-output-fields = ["melt", "subT"]
+```
+
+An empty selection, i.e. `output-fields = []` in a configuration file or `--output-fields None` on the command line, writes no output file.
+
 ### Mesh data
 
 The arguments `--matlab-mesh`, `--elmer-mesh`, and `--netcdf-mesh` allow to provide different kinds of mesh data.

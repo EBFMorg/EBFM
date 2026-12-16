@@ -30,6 +30,7 @@ import ebfm.core.comm
 from ebfm.core import INIT
 from ebfm.core.comm import mpi_available
 from ebfm.core.config import Calendar, FieldValidationLevel, GridConfig, DEFAULT_TZ, iso8601
+from ebfm.core.config.output import EBM_OUTPUT_FIELDS, OUTPUT_FIELDS
 from ebfm.core.grid import GridInputType
 from ebfm.core.logger import log_levels_map
 from ebfm.core.restart import RestartGeometry
@@ -179,6 +180,22 @@ def extract_active_coupling_features(args: Namespace) -> list[str]:
 def _mesh_opts() -> dict[GridInputType, str]:
     """Command line option of each primary grid type, e.g. '--matlab-mesh' for GridInputType.MATLAB."""
     return {grid_type: f"--{arg_dest.replace('_', '-')}" for grid_type, arg_dest in GridConfig.mesh_arg_dests.items()}
+
+
+def _parse_output_fields(value: str) -> list[str]:
+    """Split the comma-separated field names of --output-fields and --skip-output-fields, 'None' for no field."""
+    if value == "None":
+        return []
+    names = [name.strip() for name in value.split(",")]
+    known = [entry[0] for entry in OUTPUT_FIELDS + EBM_OUTPUT_FIELDS]
+    unknown = [name for name in names if name not in known]
+    if unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown field {', '.join(repr(name) for name in unknown)}. Fields are: {', '.join(known)}"
+        )
+    if len(set(names)) < len(names):
+        raise argparse.ArgumentTypeError(f"must name each field only once, got '{value}'")
+    return names
 
 
 def build_parser(add_help: bool = True) -> ArgumentParser:
@@ -374,6 +391,27 @@ def build_parser(add_help: bool = True) -> ArgumentParser:
         help="Interval between two output records in ISO 8601 format, e.g. P1D for daily or PT6H for six-hourly "
         "output. Must be a multiple of --time-step. Each record holds the mean, sum, or a sample over this "
         "interval, depending on the variable.",
+    )
+
+    output_fields_group = output_group.add_mutually_exclusive_group()
+
+    output_fields_group.add_argument(
+        "--output-fields",
+        type=_parse_output_fields,
+        metavar="FIELD[,FIELD...]",
+        help="Comma-separated names of the fields to write to the output file, e.g. 'smb,Tsurf,subT'. In a config "
+        "file, an array of names. 'None', or an empty array in a config file, writes no output file. Without this "
+        "option, all fields are written. The time and the grid are always written to the output file. "
+        f"Fields: {', '.join(entry[0] for entry in OUTPUT_FIELDS)}. Only with --couple-to-icon-land: "
+        f"{', '.join(entry[0] for entry in EBM_OUTPUT_FIELDS)}.",
+    )
+
+    output_fields_group.add_argument(
+        "--skip-output-fields",
+        type=_parse_output_fields,
+        metavar="FIELD[,FIELD...]",
+        help="Write all fields except these, e.g. 'melt,subT'. Same format and names as --output-fields, with which "
+        "it cannot be combined.",
     )
 
     time_group = parser.add_argument_group("time", "Simulated period and time step.")
@@ -640,6 +678,10 @@ def _config_file_tokens(parser: ArgumentParser, path: Path) -> tuple[dict[str, s
             if not isinstance(value, bool):
                 error(f"'{key}' must be true or false, got {value!r}")
             tokens[action.dest] = f"--{key}" if value else f"--no-{key}"
+        elif action.type is _parse_output_fields:
+            if not isinstance(value, list) or not all(isinstance(name, str) and name != "None" for name in value):
+                error(f"'{key}' must be an array of field names, got {value!r}")
+            tokens[action.dest] = f"--{key}={','.join(value) or 'None'}"
         else:
             if isinstance(value, bool) or not isinstance(value, (str, int, float)):
                 error(f"'{key}' must be a string or a number, got {value!r}. Write times as strings, in quotes")
@@ -678,6 +720,8 @@ def config_file_from_args(args: list[str], error: Callable[[str], NoReturn]) -> 
                 text = "true" if value else "false"
             elif action.type is int:
                 text = str(int(value))
+            elif action.type is _parse_output_fields:
+                text = json.dumps(_parse_output_fields(value))
             else:
                 # A JSON string is a valid TOML basic string
                 text = json.dumps(value, ensure_ascii=False)
@@ -711,6 +755,8 @@ def _check_config_file_consistency(
             return str(value).lower()
         if isinstance(value, timedelta):
             return isodate.duration_isoformat(value)
+        if isinstance(value, list):
+            return f"'{','.join(value) or 'None'}'"
         return f"'{value}'"
 
     option = {action.dest: f"--{key}" for key, action in _config_file_keys(parser).items()}
@@ -800,6 +846,14 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
 
     if args.elmer_mesh and args.elmer_mesh_crs_epsg is None:
         parser.error("--elmer-mesh-crs-epsg is required when using --elmer-mesh")
+
+    for option, names in (
+        ("--output-fields", args.output_fields),
+        ("--skip-output-fields", args.skip_output_fields),
+    ):
+        ebm_fields = [entry[0] for entry in EBM_OUTPUT_FIELDS if entry[0] in (names or [])]
+        if ebm_fields and not args.couple_to_icon_land:
+            parser.error(f"{option} {','.join(ebm_fields)} requires --couple-to-icon-land.")
 
     if args.with_numba and args.with_gpu:
         parser.error("--with-numba and --with-gpu are mutually exclusive.")
