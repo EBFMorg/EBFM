@@ -106,6 +106,42 @@ Please note that runs become significantly faster (~3 times) when running with p
 ebfm --netcdf-mesh examples/Greenland_CARRA2/grid_fine.nc --fill-missing-elevation --forcing-dir examples/Greenland_CARRA2/forcing_fine --numba-threads 2 --start-time 1990-01-01T00:00:00 --end-time 1991-01-01T00:00:00
 ```
 
+### Configuration file
+
+`--config-file FILE` reads command line arguments from the [TOML](https://toml.io) file `FILE`. Each key is the name of an argument without the leading `--`, in the table named like the section of the argument in `ebfm --help`, e.g. `start-time` in `[time]` and `matlab-mesh` in `[mesh.matlab]`. Arguments that take a value get a string or a number; flags get `true` or `false`. Times must be strings, in quotes. Relative paths are relative to the working directory, as on the command line. The CARRA2 test for May 1990 above is also given as the configuration file `examples/Greenland_CARRA2/may_1990.toml`:
+
+```toml
+[mesh.netcdf]
+netcdf-mesh = "examples/Greenland_CARRA2/grid.nc"
+fill-missing-elevation = true
+
+[forcing]
+forcing-dir = "examples/Greenland_CARRA2/forcing"
+
+[time]
+start-time = "1990-05-01T00:00:00"
+end-time = "1990-06-01T00:00:00"
+```
+
+```sh
+ebfm --config-file examples/Greenland_CARRA2/may_1990.toml
+```
+
+Arguments can be given both in the file and on the command line. An argument on the command line overrides the same argument in the file, and a mesh option on the command line (e.g. `--elmer-mesh`) overrides any mesh option in the file (e.g. `matlab-mesh`):
+
+```sh
+ebfm --config-file examples/Greenland_CARRA2/may_1990.toml --end-time 1990-05-02T00:00:00
+```
+
+Every flag has a `--no-` form, e.g. `--no-with-gpu`, so a flag set to `true` in the file can be switched off on the command line. `help`, `version`, `config-file`, `config-file-out` and `dry-run` cannot be set in the file.
+
+`--config-file-out FILE` writes the arguments of a run, from the command line and from `--config-file`, to the new configuration file `FILE`, so that `ebfm --config-file FILE` repeats the run, e.g. to archive the setup of a run or to move a command line to a configuration file. Only the arguments given are written; defaults are left to EBFM. With `--dry-run`, EBFM only checks the arguments, writes `--config-file-out`, and stops before reading the grid and the forcing:
+
+```sh
+ebfm --netcdf-mesh examples/Greenland_CARRA2/grid.nc --fill-missing-elevation --start-time 1990-05-01T00:00:00 --config-file-out run.toml --dry-run
+ebfm --config-file run.toml
+```
+
 ### Mesh data
 
 The arguments `--matlab-mesh`, `--elmer-mesh`, and `--netcdf-mesh` allow to provide different kinds of mesh data.
@@ -304,6 +340,19 @@ ebfm --matlab-mesh examples/dem_and_mask.mat --restart-dir examples/restart --re
 ```
 
 Note that it is necessary to provide a `--start-time` consistent with the given restart file.
+
+The configuration files `examples/matlab_restart/first_day.toml` and `examples/matlab_restart/second_day.toml` set up the same two runs (see [Configuration file](#configuration-file)). The second differs from the first in its times and in `restart-init`:
+
+```toml
+[restart]
+restart-dir = "Output/matlab_restart/restart"
+restart-init = true
+```
+
+```sh
+ebfm --config-file examples/matlab_restart/first_day.toml
+ebfm --config-file examples/matlab_restart/second_day.toml
+```
 
 The legs of a run split into restarts reuse the mesh/DEM of the first leg.
 If the surface elevation or the glacier mask changed during a leg, as they do in a run coupled to Elmer/Ice, the mesh/DEM no longer matches the restart file.

@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 EBFM Authors
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Day 1 of a run on the MATLAB example mesh. second_day.toml continues it from its restart file.
+# Run from the root of the repository:
+#   ebfm --config-file examples/matlab_restart/first_day.toml
+#   ebfm --config-file examples/matlab_restart/second_day.toml
+# Relative paths are relative to the working directory.
+
+[mesh.matlab]
+matlab-mesh = "examples/dem_and_mask.mat"
+
+[restart]
+# Writes the restart file restart_1979-01-02T00:00:00Z.nc at the end of the run
+restart-dir = "Output/matlab_restart/restart"
+
+[output]
+output-dir = "Output/matlab_restart"
+output-frequency = "PT6H"
+
+[time]
+start-time = "1979-01-01T00:00:00"
+end-time = "1979-01-02T00:00:00"
+time-step = "PT3H"
+
+[logging]
+log-file = "Output/matlab_restart/first_day.log"
+
+[diagnostics]
+random-seed = 1

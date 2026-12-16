@@ -12,11 +12,16 @@ to enforce internal invariants independently of the CLI layer.
 """
 
 import argparse
+import json
 import os
+import sys
+import tomllib
 from argparse import ArgumentParser, Namespace
 from datetime import datetime, timedelta
 from enum import Enum
 from pathlib import Path
+from typing import Any, NoReturn
+from collections.abc import Callable
 
 import isodate
 
@@ -71,6 +76,16 @@ class CliDefaults(Enum):
         return isodate.parse_duration(cls.TIME_STEP_SIZE.value).total_seconds() / 3600.0
 
 
+class ConfigPriority(Enum):
+    """Which value is used for an argument given both in the config file and on the command line."""
+
+    COMMAND_LINE = "command line"  # the value on the command line
+    NONE = "none"  # both values must be the same, otherwise EBFM stops with an error
+
+
+CONFIG_PRIORITY = ConfigPriority.COMMAND_LINE
+
+
 def add_coupling_arguments(parser: ArgumentParser) -> None:
     """Add command line arguments related to coupling with other models via YAC.
 
@@ -79,23 +94,26 @@ def add_coupling_arguments(parser: ArgumentParser) -> None:
 
     # Note: If you add arguments to this function, also update check_coupling_features.
 
-    coupling_group = parser.add_argument_group("coupling (requires YAC)")
+    coupling_group = parser.add_argument_group("coupling", "Coupling with other models. Requires YAC.")
 
     coupling_group.add_argument(
         "--couple-to-elmer-ice",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Enable coupling with Elmer/Ice models via YAC",
     )
 
     coupling_group.add_argument(
         "--couple-to-icon-atmo",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Enable coupling with the ICON atmosphere via YAC",
     )
 
     coupling_group.add_argument(
         "--couple-to-icon-land",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Enable coupling with ICON-Land (JSBACH) via YAC",
     )
 
@@ -118,7 +136,8 @@ def add_coupling_arguments(parser: ArgumentParser) -> None:
 
     coupling_group.add_argument(
         "--fake-coupling",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Use FakeCoupler to provide synthetic data for coupled fields without requiring YAC or actual coupled "
         "models. Useful for testing the coupling infrastructure.",
     )
@@ -156,39 +175,19 @@ def extract_active_coupling_features(args: Namespace) -> list[str]:
     return active_coupling_args
 
 
-def parse_cli_args(args: list[str] | None = None) -> Namespace:
-    """Build the argument parser, parse args, and validate option compatibility.
+def _mesh_opts() -> dict[GridInputType, str]:
+    """Command line option of each primary grid type, e.g. '--matlab-mesh' for GridInputType.MATLAB."""
+    return {grid_type: f"--{arg_dest.replace('_', '-')}" for grid_type, arg_dest in GridConfig.mesh_arg_dests.items()}
 
-    Handles --version early exit before required arguments are enforced.
 
-    All user-facing compatibility checks (e.g. conflicting or dependent options) are performed
-    here via parser.error() so users see well-formatted, actionable error messages.
+def build_parser(add_help: bool = True) -> ArgumentParser:
+    """Build the argument parser of EBFM.
 
-    The parser is stored in this module's _parser variable so that post-parse validation
-    functions (resolve_numba_threads, validate_shading_coupling_compat) can issue further
-    parser.error() calls without requiring callers to hold a reference to the parser.
-
-    @param[in] args  argument list to parse; defaults to sys.argv[1:] when None
-    @returns validated Namespace
+    @param[in] add_help whether the parser has the option -h/--help
+    @returns the parser
     """
-    pre_parser = ArgumentParser(add_help=False)
-    pre_parser.add_argument(
-        "--version",
-        action="store_true",
-        help="Show the EBFM version and exit.",
-    )
-
-    # Parse --version early so users can request it without providing required runtime arguments.
-    pre_args, _ = pre_parser.parse_known_args(args)
-    if pre_args.version:
-        ebfm.core.print_version_and_exit()
-
-    global _parser
-    parser = ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    _parser = parser
-    mesh_opts = {
-        grid_type: f"--{arg_dest.replace('_', '-')}" for grid_type, arg_dest in GridConfig.mesh_arg_dests.items()
-    }
+    parser = ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter, add_help=add_help)
+    mesh_opts = _mesh_opts()
     netcdf_dem_mesh_opt = "--netcdf-dem-mesh"
     fill_missing_elevation_opt = "--fill-missing-elevation"
 
@@ -198,91 +197,65 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         help="Show the EBFM version and exit.",
     )
 
-    input_group = parser.add_argument_group("input mesh types")
-
-    primary_grid_group = input_group.add_mutually_exclusive_group(required=True)
-
-    primary_grid_group.add_argument(
-        mesh_opts[GridInputType.MATLAB],
+    parser.add_argument(
+        "--config-file",
         type=Path,
-        help="Path to the MATLAB mesh file.",
+        help="Path to a TOML file with command line arguments. Each argument is a key named like the argument "
+        "without the leading '--', in the table named like its section below, e.g. 'start-time = "
+        "\"1990-05-01T00:00:00\"' in the table [time] or 'shading = false' in [physics]. "
+        + {
+            ConfigPriority.COMMAND_LINE: "Arguments on the command line override those in the file.",
+            ConfigPriority.NONE: "An argument given both in the file and on the command line must have the same "
+            "value in both.",
+        }[CONFIG_PRIORITY],
     )
 
-    primary_grid_group.add_argument(
-        mesh_opts[GridInputType.NETCDF],
+    parser.add_argument(
+        "--config-file-out",
         type=Path,
-        help="Path to the mesh file and climate data for a test on Greenland. ",
+        metavar="FILE",
+        help="Write the arguments of this run, from the command line and from --config-file, to the new config file "
+        "FILE, so that 'ebfm --config-file FILE' repeats the run. Defaults are not written. FILE must not exist.",
     )
 
-    primary_grid_group.add_argument(
-        mesh_opts[GridInputType.ELMER],
-        type=Path,
-        help="Path to the Elmer mesh file.",
-    )
-
-    input_group.add_argument(
-        fill_missing_elevation_opt,
+    parser.add_argument(
+        "--dry-run",
         action="store_true",
+        help="Check the arguments and stop before the model setup, i.e. before the grid and the forcing are read. "
+        "Writes --config-file-out. Not supported for runs coupled via YAC.",
+    )
+
+    # The mesh options are in the sections of their mesh types, but only one mesh may be given
+    primary_grid_group = parser.add_mutually_exclusive_group(required=True)
+
+    def add_mesh_argument(group: argparse._ArgumentGroup, grid_type: GridInputType, help: str) -> None:
+        action = group.add_argument(mesh_opts[grid_type], type=Path, help=help)
+        primary_grid_group._group_actions.append(action)
+
+    matlab_group = parser.add_argument_group("mesh.matlab", "MATLAB mesh.")
+
+    add_mesh_argument(matlab_group, GridInputType.MATLAB, "Path to the MATLAB mesh file.")
+
+    netcdf_group = parser.add_argument_group("mesh.netcdf", "NetCDF mesh.")
+
+    add_mesh_argument(
+        netcdf_group, GridInputType.NETCDF, "Path to the mesh file and climate data for a test on Greenland."
+    )
+
+    netcdf_group.add_argument(
+        fill_missing_elevation_opt,
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help=f"Set missing elevations in the {mesh_opts[GridInputType.NETCDF]} file to 0 m. Cells with missing "
         "elevation are never active, but their elevation enters the slope of neighbouring active cells. "
         f"Requires {mesh_opts[GridInputType.NETCDF]}.",
     )
 
-    input_group.add_argument(
-        netcdf_dem_mesh_opt,
-        type=Path,
-        help="Path to the NetCDF mesh file. Optional if using --elmer-mesh. "
-        "If --netcdf-dem-mesh is provided elevations will be read from the given NetCDF mesh file.",
-    )
+    elmer_group = parser.add_argument_group("mesh.elmer", "Elmer mesh and its elevation.")
 
-    input_group.add_argument(
-        "--netcdf-dem-mesh-unstructured",
-        type=Path,
-        help="Path to an Elmer/Ice XIOS output file with surface elevation (zs) and ice thickness (h) at the nodes "
-        f"of the {mesh_opts[GridInputType.ELMER]}, in the order of its mesh.nodes. "
-        f"Optional if using {mesh_opts[GridInputType.ELMER]}.",
-    )
+    add_mesh_argument(elmer_group, GridInputType.ELMER, "Path to the Elmer mesh file.")
 
-    grid_types_without_shading = set(GridConfig.mesh_arg_dests.keys()) - GridConfig.grid_types_supporting_shading
-    shading_default_info = "(default: True for {}, False for {})".format(
-        ", ".join(mesh_opts[g] for g in GridConfig.grid_types_supporting_shading),
-        ", ".join(mesh_opts[g] for g in grid_types_without_shading),
-    )
-
-    input_group.add_argument(
-        "--shading",
-        default=argparse.SUPPRESS,
-        action=argparse.BooleanOptionalAction,
-        help="Enable/disable shading. " + shading_default_info + " Not supported for runs on several MPI ranks.",
-    )
-
-    example_restart_file_name = INIT.create_restart_file_name(CliDefaults.START_TIME.value)
-
-    input_group.add_argument(
-        "--restart-dir",
-        type=Path,
-        help="Path to folder with restart files. If --restart-init there must be a restart file in "
-        f" the folder must be named after given --start-time (e.g., '{example_restart_file_name}').",
-    )
-
-    input_group.add_argument(
-        "--restart-init",
-        action="store_true",
-        help="Initialise from restart file in --restart-dir.",
-    )
-
-    input_group.add_argument(
-        "--restart-init-geometry",
-        choices=[geometry.value for geometry in RestartGeometry],
-        help="With --restart-init, continue on the glacier mask and surface elevation of the restart file "
-        "('restart') or of the mesh ('mesh'). The two differ if a restart leg reuses the mesh of an earlier leg in "
-        "which the surface changed, as it does in a run coupled to Elmer/Ice. Without this option, a restart stops "
-        "if they differ. "
-        f"'restart' is not supported with {mesh_opts[GridInputType.MATLAB]} and "
-        f"{mesh_opts[GridInputType.NETCDF]}.",
-    )
-
-    input_group.add_argument(
+    elmer_group.add_argument(
         "--elmer-mesh-crs-epsg",
         type=int,
         choices={
@@ -294,13 +267,84 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         " Required when using --elmer-mesh.",
     )
 
-    input_group.add_argument(
+    elmer_group.add_argument(
+        netcdf_dem_mesh_opt,
+        type=Path,
+        help="Path to the NetCDF mesh file. Optional if using --elmer-mesh. "
+        "If --netcdf-dem-mesh is provided elevations will be read from the given NetCDF mesh file.",
+    )
+
+    elmer_group.add_argument(
+        "--netcdf-dem-mesh-unstructured",
+        type=Path,
+        help="Path to an Elmer/Ice XIOS output file with surface elevation (zs) and ice thickness (h) at the nodes "
+        f"of the {mesh_opts[GridInputType.ELMER]}, in the order of its mesh.nodes. "
+        f"Optional if using {mesh_opts[GridInputType.ELMER]}.",
+    )
+
+    elmer_group.add_argument(
+        "--create-partitioning",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=f"On N MPI ranks, create the partitioning MESH/partitioning.N of {mesh_opts[GridInputType.ELMER]} MESH "
+        "into N partitions if it does not exist. The mesh is split into N contiguous blocks of elements (see "
+        "ebfm.grid.elmer.partitioning). Later runs reuse it. Elmer/Ice cannot run on it, so it blocks an Elmer/Ice "
+        "run on N ranks with the same mesh directory.",
+    )
+
+    forcing_group = parser.add_argument_group("forcing", "Meteorological forcing.")
+
+    forcing_group.add_argument(
         "--forcing-dir",
         type=Path,
         help="Path to the folder containing NetCDF forcing files with meteorological data.",
     )
 
-    output_group = parser.add_argument_group("output file")
+    physics_group = parser.add_argument_group("physics", "Physical processes.")
+
+    grid_types_without_shading = set(GridConfig.mesh_arg_dests.keys()) - GridConfig.grid_types_supporting_shading
+    shading_default_info = "(default: True for {}, False for {})".format(
+        ", ".join(mesh_opts[g] for g in GridConfig.grid_types_supporting_shading),
+        ", ".join(mesh_opts[g] for g in grid_types_without_shading),
+    )
+
+    physics_group.add_argument(
+        "--shading",
+        default=argparse.SUPPRESS,
+        action=argparse.BooleanOptionalAction,
+        help="Enable/disable shading. " + shading_default_info + " Not supported for runs on several MPI ranks.",
+    )
+
+    restart_group = parser.add_argument_group("restart", "Restart files.")
+
+    example_restart_file_name = INIT.create_restart_file_name(CliDefaults.START_TIME.value)
+
+    restart_group.add_argument(
+        "--restart-dir",
+        type=Path,
+        help="Path to folder with restart files. If --restart-init there must be a restart file in "
+        f" the folder must be named after given --start-time (e.g., '{example_restart_file_name}').",
+    )
+
+    restart_group.add_argument(
+        "--restart-init",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Initialise from restart file in --restart-dir.",
+    )
+
+    restart_group.add_argument(
+        "--restart-init-geometry",
+        choices=[geometry.value for geometry in RestartGeometry],
+        help="With --restart-init, continue on the glacier mask and surface elevation of the restart file "
+        "('restart') or of the mesh ('mesh'). The two differ if a restart leg reuses the mesh of an earlier leg in "
+        "which the surface changed, as it does in a run coupled to Elmer/Ice. Without this option, a restart stops "
+        "if they differ. "
+        f"'restart' is not supported with {mesh_opts[GridInputType.MATLAB]} and "
+        f"{mesh_opts[GridInputType.NETCDF]}.",
+    )
+
+    output_group = parser.add_argument_group("output", "NetCDF output file.")
 
     example_output_file_name = INIT.create_output_file_name(CliDefaults.START_TIME.value)
 
@@ -315,7 +359,8 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
 
     output_group.add_argument(
         "--allow-output-overwrite",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=False,
         help="Overwrite an existing output file in --output-dir instead of stopping the run.",
     )
 
@@ -339,7 +384,7 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         "interval, depending on the variable.",
     )
 
-    time_group = parser.add_argument_group("time configuration")
+    time_group = parser.add_argument_group("time", "Simulated period and time step.")
 
     time_group.add_argument(
         "--start-time",
@@ -378,7 +423,7 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     )
 
     parallel_group = parser.add_argument_group(
-        "parallel runs and distributed meshes (requires MPI; install via: pip install 'ebfm[mpi]')"
+        "parallel", "Parallel runs and distributed meshes. Requires MPI; install via: pip install 'ebfm[mpi]'."
     )
 
     parallel_group.add_argument(
@@ -389,15 +434,6 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     )
 
     parallel_group.add_argument(
-        "--create-partitioning",
-        action="store_true",
-        help=f"On N MPI ranks, create the partitioning MESH/partitioning.N of {mesh_opts[GridInputType.ELMER]} MESH "
-        "into N partitions if it does not exist. The mesh is split into N contiguous blocks of elements (see "
-        "ebfm.grid.elmer.partitioning). Later runs reuse it. Elmer/Ice cannot run on it, so it blocks an Elmer/Ice "
-        "run on N ranks with the same mesh directory.",
-    )
-
-    parallel_group.add_argument(
         "--check-grid-distribution",
         default=True,
         action=argparse.BooleanOptionalAction,
@@ -405,7 +441,7 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         "communicates the ids of all columns; skip it once a setup is known to distribute its grid correctly.",
     )
 
-    logger_group = parser.add_argument_group("logging configuration")
+    logger_group = parser.add_argument_group("logging", "Logging to the console and to files.")
 
     logger_group.add_argument(
         "--log-level-console",
@@ -422,11 +458,11 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         help="If provided, log output will be written to the specified file (one file per MPI rank).",
     )
 
-    diagnostics_group = parser.add_argument_group("diagnostics, reference snapshots, random seed")
+    diagnostics_group = parser.add_argument_group("diagnostics", "Diagnostics, reference snapshots, random seed.")
 
     diagnostics_group.add_argument(
         "--print-diagnostics",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=False,
         help=(
             "Log diagnostic info each timestep via the INFO logger: "
@@ -458,7 +494,7 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         ),
     )
 
-    performance_group = parser.add_argument_group("Performance and Numba configuration")
+    performance_group = parser.add_argument_group("performance", "Numba and GPU configuration.")
 
     performance_group.add_argument(
         "--numba-threads",
@@ -473,14 +509,14 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
 
     performance_group.add_argument(
         "--with-numba",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=False,
         help=("Enable the parallel Numba kernel. " "Requires numba; install via: pip install 'ebfm[performance]'. "),
     )
 
     performance_group.add_argument(
         "--with-gpu",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=False,
         help=(
             "Offload kernels (compaction, heat conduction, percolation) to a GPU "
@@ -504,11 +540,260 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
     # Add args for features requiring 'import coupling'
     add_coupling_arguments(parser)
 
-    args = parser.parse_args(args)
+    return parser
+
+
+_COMMAND_LINE_ONLY_KEYS = ("help", "version", "config-file", "config-file-out", "dry-run")
+
+
+def _config_file_sections(parser: ArgumentParser) -> dict[str, dict[str, argparse.Action]]:
+    """Map each table of a config file, named like its section in --help, to the keys it may set.
+
+    A key is the long option without the leading '--' and maps to its action.
+    """
+    sections: dict[str, dict[str, argparse.Action]] = {}
+    for group in parser._action_groups:
+        for action in group._group_actions:
+            long_options = [option for option in action.option_strings if option.startswith("--")]
+            key = long_options[0].removeprefix("--")
+            if key not in _COMMAND_LINE_ONLY_KEYS:
+                assert group.title is not None
+                sections.setdefault(group.title, {})[key] = action
+    return sections
+
+
+def _config_file_keys(parser: ArgumentParser) -> dict[str, argparse.Action]:
+    """Map each key a config file may set to its action, see _config_file_sections."""
+    return {key: action for keys in _config_file_sections(parser).values() for key, action in keys.items()}
+
+
+def _probe_parser(error: Callable[[str], NoReturn]) -> ArgumentParser:
+    """Parser that only returns the values of the arguments given, without defaults, and requires none."""
+    parser = build_parser(add_help=False)
+    parser.error = error  # type: ignore[method-assign, assignment]
+    for action in parser._actions:
+        action.default = argparse.SUPPRESS
+        action.required = False
+    for group in parser._mutually_exclusive_groups:
+        group.required = False
+    return parser
+
+
+def _given_values(tokens: list[str], error: Callable[[str], NoReturn]) -> dict[str, Any]:
+    """Parse tokens and return the values of the arguments they set, by dest, without defaults.
+
+    Tokens of unknown arguments are ignored.
+    """
+    given, _ = _probe_parser(error).parse_known_args(tokens)
+    return vars(given)
+
+
+def _config_file_tokens(parser: ArgumentParser, path: Path) -> tuple[dict[str, str], dict[str, Any]]:
+    """Translate a config file into command line tokens, one per argument.
+
+    @param[in] parser the parser of EBFM
+    @param[in] path   the TOML config file
+    @returns the tokens and the values of the arguments the file sets, both by dest
+    """
+
+    def error(message: str) -> NoReturn:
+        parser.error(f"--config-file {path}: {message}")
+
+    try:
+        with open(path, "rb") as f:
+            config = tomllib.load(f)
+    except OSError as e:
+        error(e.strerror or str(e))
+    except tomllib.TOMLDecodeError as e:
+        error(str(e))
+
+    sections = _config_file_sections(parser)
+    section_of = {key: section for section, keys in sections.items() for key in keys}
+    entries: list[tuple[str, str, Any]] = []
+
+    def collect(table: dict[str, Any], section: str) -> None:
+        for key, value in table.items():
+            name = f"{section}.{key}" if section else key
+            if isinstance(value, dict):
+                if not any(s == name or s.startswith(f"{name}.") for s in sections):
+                    error(f"unknown table [{name}]. Tables are the sections of 'ebfm --help': {', '.join(sections)}")
+                collect(value, name)
+            else:
+                entries.append((section, key, value))
+
+    collect(config, "")
+
+    tokens: dict[str, str] = {}
+    for section, key, value in entries:
+        if key in _COMMAND_LINE_ONLY_KEYS:
+            error(f"'{key}' can only be given on the command line")
+        if key not in section_of:
+            error(f"unknown key '{key}'. Keys are command line arguments without the leading '--', e.g. 'start-time'")
+        if section != section_of[key]:
+            where = f"in the table [{section}]" if section else "at the top level"
+            error(f"'{key}' must be in the table [{section_of[key]}], not {where}")
+        action = sections[section][key]
+        if isinstance(action, argparse.BooleanOptionalAction):
+            if not isinstance(value, bool):
+                error(f"'{key}' must be true or false, got {value!r}")
+            tokens[action.dest] = f"--{key}" if value else f"--no-{key}"
+        else:
+            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                error(f"'{key}' must be a string or a number, got {value!r}. Write times as strings, in quotes")
+            tokens[action.dest] = f"--{key}={value}"
+    return tokens, _given_values(list(tokens.values()), error)
+
+
+def config_file_from_args(args: list[str], error: Callable[[str], NoReturn]) -> str:
+    """Write the config file, as TOML, that sets the same arguments as the command line args, in tables by section.
+
+    Only the arguments given in args are written, so the file leaves the defaults to EBFM. Values are written as
+    given in args, so EBFM parses them from the file the same way. Arguments only for the command line, such as
+    --config-file, are left out.
+
+    @param[in] args  the command line arguments
+    @param[in] error called with the message if args are invalid
+    @returns the content of the config file
+    """
+    # Check types and choices, and reject unknown arguments
+    _probe_parser(error).parse_args(args)
+
+    raw_parser = _probe_parser(error)
+    for action in raw_parser._actions:
+        action.type = None
+        action.choices = None
+    raw_values = vars(raw_parser.parse_args(args))
+
+    tables = []
+    for section, keys in _config_file_sections(build_parser()).items():
+        lines = []
+        for key, action in keys.items():
+            if action.dest not in raw_values:
+                continue
+            value = raw_values[action.dest]
+            if isinstance(action, argparse.BooleanOptionalAction):
+                text = "true" if value else "false"
+            elif action.type is int:
+                text = str(int(value))
+            else:
+                # A JSON string is a valid TOML basic string
+                text = json.dumps(value, ensure_ascii=False)
+            lines.append(f"{key} = {text}\n")
+        if lines:
+            tables.append(f"[{section}]\n" + "".join(lines))
+    return "\n".join(tables)
+
+
+def _overridden_dests(parser: ArgumentParser, values: dict[str, Any]) -> set[str]:
+    """Dests that values override, including all dests of a mutually exclusive group values set one of."""
+    dests = set(values)
+    for group in parser._mutually_exclusive_groups:
+        group_dests = {action.dest for action in group._group_actions}
+        if group_dests & dests:
+            dests |= group_dests
+    return dests
+
+
+def _check_config_file_consistency(
+    parser: ArgumentParser, path: Path, file_values: dict[str, Any], cli_values: dict[str, Any]
+) -> None:
+    """Stop with an error if the config file and the command line give an argument different values.
+
+    Two arguments of a mutually exclusive group, e.g. two meshes, one in the file and one on the command line, also
+    count as different values.
+    """
+
+    def shown(value: Any) -> str:
+        if isinstance(value, bool):
+            return str(value).lower()
+        if isinstance(value, timedelta):
+            return isodate.duration_isoformat(value)
+        return f"'{value}'"
+
+    option = {action.dest: f"--{key}" for key, action in _config_file_keys(parser).items()}
+    conflicts = [
+        f"{option[dest]} is {shown(file_values[dest])} in the config file but {shown(cli_values[dest])} on the "
+        "command line"
+        for dest in sorted(file_values.keys() & cli_values.keys())
+        if file_values[dest] != cli_values[dest]
+    ]
+    for group in parser._mutually_exclusive_groups:
+        dests = {action.dest for action in group._group_actions}
+        for file_dest in sorted(dests & file_values.keys()):
+            for cli_dest in sorted(dests & cli_values.keys() - {file_dest}):
+                conflicts.append(
+                    f"{option[file_dest]} in the config file is not allowed with {option[cli_dest]} on the command line"
+                )
+    if conflicts:
+        parser.error(f"--config-file {path} and the command line disagree: " + "; ".join(conflicts))
+
+
+def parse_cli_args(args: list[str] | None = None) -> Namespace:
+    """Build the argument parser, parse args, and validate option compatibility.
+
+    Handles --version early exit before required arguments are enforced.
+
+    With --config-file, the arguments in the file are parsed together with args. CONFIG_PRIORITY decides about
+    an argument given in both.
+
+    All user-facing compatibility checks (e.g. conflicting or dependent options) are performed
+    here via parser.error() so users see well-formatted, actionable error messages.
+
+    The parser is stored in this module's _parser variable so that post-parse validation
+    functions (resolve_numba_threads, validate_shading_coupling_compat) can issue further
+    parser.error() calls without requiring callers to hold a reference to the parser.
+
+    @param[in] args  argument list to parse; defaults to sys.argv[1:] when None
+    @returns validated Namespace
+    """
+    pre_parser = ArgumentParser(add_help=False)
+    pre_parser.add_argument(
+        "--version",
+        action="store_true",
+        help="Show the EBFM version and exit.",
+    )
+
+    # Parse --version early so users can request it without providing required runtime arguments.
+    pre_args, _ = pre_parser.parse_known_args(args)
+    if pre_args.version:
+        ebfm.core.print_version_and_exit()
+
+    if args is None:
+        args = sys.argv[1:]
+
+    global _parser
+    parser = build_parser()
+    _parser = parser
+    mesh_opts = _mesh_opts()
+
+    cli_values = _given_values(args, parser.error)
+    if "config_file" in cli_values:
+        path = cli_values["config_file"]
+        file_tokens, file_values = _config_file_tokens(parser, path)
+        if CONFIG_PRIORITY is ConfigPriority.COMMAND_LINE:
+            overridden = _overridden_dests(parser, cli_values)
+        else:
+            _check_config_file_consistency(parser, path, file_values, cli_values)
+            overridden = set()
+        args = [token for dest, token in file_tokens.items() if dest not in overridden] + args
+
+    tokens = args
+    args = parser.parse_args(tokens)
+
+    if args.config_file_out is not None:
+        if args.config_file_out.exists():
+            parser.error(f"--config-file-out {args.config_file_out} already exists.")
+        args.config_file_content = config_file_from_args(tokens, parser.error)
+
+    if args.dry_run and extract_active_coupling_features(args) and not args.fake_coupling:
+        parser.error(
+            "--dry-run is not supported for runs coupled via YAC, since the other components would wait for EBFM. "
+            "Add --fake-coupling to check the arguments of a coupled run."
+        )
 
     # Option compatibility checks — all user-facing, produce actionable error messages.
     if args.fill_missing_elevation and getattr(args, GridConfig.mesh_arg_dests[GridInputType.NETCDF], None) is None:
-        parser.error(f"{fill_missing_elevation_opt} requires {mesh_opts[GridInputType.NETCDF]}")
+        parser.error(f"--fill-missing-elevation requires {mesh_opts[GridInputType.NETCDF]}")
 
     if args.elmer_mesh and args.elmer_mesh_crs_epsg is None:
         parser.error("--elmer-mesh-crs-epsg is required when using --elmer-mesh")
@@ -558,6 +843,23 @@ def parse_cli_args(args: list[str] | None = None) -> Namespace:
         )
 
     return args
+
+
+def write_config_file_out(args: Namespace, comm, logger) -> None:
+    """Write the config file of --config-file-out, if given.
+
+    Must be called on every rank of comm; rank 0 writes the file.
+
+    @param[in] args   parsed CLI arguments
+    @param[in] comm   EBFM's MPI communicator
+    @param[in] logger logger for the file written
+    """
+    if args.config_file_out is None or comm.rank != 0:
+        return
+    args.config_file_out.parent.mkdir(parents=True, exist_ok=True)
+    with open(args.config_file_out, "x") as f:
+        f.write(args.config_file_content)
+    logger.info(f"Wrote the arguments of this run to the config file {args.config_file_out}.")
 
 
 def resolve_numba_threads(args: Namespace, comm, logger) -> int:

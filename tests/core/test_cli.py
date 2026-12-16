@@ -4,6 +4,7 @@
 #
 # This file was generated with the help of AI tools.
 
+import argparse
 import unittest
 import io
 import os
@@ -15,7 +16,12 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from ebfm.core.cli import (
+    _COMMAND_LINE_ONLY_KEYS,
+    _config_file_sections,
+    build_parser,
     CliDefaults,
+    ConfigPriority,
+    config_file_from_args,
     extract_active_coupling_features,
     mpi_launcher_size,
     parse_cli_args,
@@ -697,6 +703,309 @@ class TestCliCalendarArgument(unittest.TestCase):
     def test_calendar_rejects_invalid_value(self):
         with self.assertRaises(SystemExit):
             parse_cli_args(_MATLAB + ["--calendar", "invalid_calendar"])
+
+
+class TestConfigFile(unittest.TestCase):
+    """--config-file sets arguments from a TOML file."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "ebfm.toml"
+
+    def _parse(self, content: str, *cli: str):
+        self.path.write_text(content)
+        return parse_cli_args(["--config-file", str(self.path), *cli])
+
+    def _assert_rejected(self, content: str, *cli: str) -> str:
+        """Assert that parsing exits with status 2 and return the error message."""
+        stderr = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(stderr):
+            self._parse(content, *cli)
+        self.assertEqual(ctx.exception.code, 2)
+        return stderr.getvalue()
+
+    def test_file_sets_arguments(self):
+        args = self._parse(
+            "[mesh.matlab]\n"
+            'matlab-mesh = "mesh.mat"\n'
+            "[physics]\n"
+            "shading = false\n"
+            "[output]\n"
+            "allow-output-overwrite = true\n"
+            "[time]\n"
+            'start-time = "1990-05-01T00:00:00"\n'
+            "[performance]\n"
+            "numba-threads = 2\n"
+        )
+        self.assertEqual(args.matlab_mesh, Path("mesh.mat"))
+        self.assertEqual(args.start_time, "1990-05-01T00:00:00")
+        self.assertEqual(args.numba_threads, 2)
+        self.assertFalse(args.shading)
+        self.assertTrue(args.allow_output_overwrite)
+
+    def test_unset_arguments_keep_their_defaults(self):
+        args = self._parse('[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n')
+        self.assertEqual(args.end_time, iso8601(CliDefaults.END_TIME.value))
+        self.assertFalse(args.with_gpu)
+
+    def test_file_and_command_line_combine(self):
+        args = self._parse('[time]\nstart-time = "1990-05-01T00:00:00"\n', *_MATLAB)
+        self.assertEqual(args.matlab_mesh, Path("mesh.mat"))
+        self.assertEqual(args.start_time, "1990-05-01T00:00:00")
+
+    # name: (file content, command line, dest, value on the command line)
+    _DIFFERENT_VALUES = {
+        "value": (
+            '[time]\nstart-time = "1990-05-01T00:00:00"\n',
+            _MATLAB + ["--start-time", "1991-05-01T00:00:00"],
+            "start_time",
+            "1991-05-01T00:00:00",
+        ),
+        "value in --option=value form": (
+            "[diagnostics]\nrandom-seed = 1\n",
+            _MATLAB + ["--random-seed=-2"],
+            "random_seed",
+            -2,
+        ),
+        "flag switched on": (
+            "[output]\nallow-output-overwrite = false\n",
+            _MATLAB + ["--allow-output-overwrite"],
+            "allow_output_overwrite",
+            True,
+        ),
+        "flag switched off": ("[performance]\nwith-gpu = true\n", _MATLAB + ["--no-with-gpu"], "with_gpu", False),
+        "same mesh option": (
+            '[mesh.matlab]\nmatlab-mesh = "other.mat"\n',
+            _MATLAB,
+            "matlab_mesh",
+            Path("mesh.mat"),
+        ),
+        "other mesh option": ('[mesh.netcdf]\nnetcdf-mesh = "mesh.nc"\n', _MATLAB, "netcdf_mesh", None),
+    }
+
+    def test_command_line_overrides_file_by_default(self):
+        for name, (content, cli, dest, expected) in self._DIFFERENT_VALUES.items():
+            with self.subTest(name):
+                self.assertEqual(getattr(self._parse(content, *cli), dest), expected)
+
+    @patch("ebfm.core.cli.CONFIG_PRIORITY", ConfigPriority.NONE)
+    def test_different_values_rejected_without_priority(self):
+        for name, (content, cli, *_) in self._DIFFERENT_VALUES.items():
+            with self.subTest(name):
+                self.assertIn("disagree", self._assert_rejected(content, *cli))
+
+    def test_same_value_in_file_and_on_command_line_accepted(self):
+        cases = {
+            "value": ('[time]\nstart-time = "1990-05-01T00:00:00"\n', ["--start-time", "1990-05-01T00:00:00"]),
+            "converted value": ('[output]\noutput-frequency = "P1D"\n', ["--output-frequency", "PT24H"]),
+            "flag": ("[performance]\nwith-gpu = true\n", ["--with-gpu"]),
+            "negated flag": ("[physics]\nshading = false\n", ["--no-shading"]),
+            "mesh": ('[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n', []),
+        }
+        for priority in ConfigPriority:
+            for name, (content, cli) in cases.items():
+                with self.subTest(name, priority=priority), patch("ebfm.core.cli.CONFIG_PRIORITY", priority):
+                    self._parse(content, *_MATLAB, *cli)
+
+    def test_invalid_file_rejected(self):
+        cases = {
+            "unknown key": "[time]\nfoo = 1\n",
+            "key with leading dashes": '[time]\n"--start-time" = "1990-05-01T00:00:00"\n',
+            "help": "help = true\n",
+            "version": "version = true\n",
+            "nested config file": 'config-file = "other.toml"\n',
+            "config file out": 'config-file-out = "other.toml"\n',
+            "dry run": "dry-run = true\n",
+            "flag not a boolean": "[performance]\nwith-gpu = 1\n",
+            "value a boolean": "[performance]\nnumba-threads = true\n",
+            "value a list": "[performance]\nnumba-threads = [1, 2]\n",
+            "unquoted time": "[time]\nstart-time = 1990-05-01T00:00:00\n",
+            "invalid choice": '[time]\ncalendar = "julian"\n',
+            "invalid type": '[performance]\nnumba-threads = "two"\n',
+            "two meshes": '[mesh.netcdf]\nnetcdf-mesh = "a.nc"\n[mesh.elmer]\nelmer-mesh = "b"\n',
+            "invalid TOML": "[mesh.matlab]\nmatlab-mesh\n",
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                self.assertIn(f"--config-file {self.path}:", self._assert_rejected(content, *_MATLAB))
+
+    def test_keys_only_in_their_tables(self):
+        cases = {
+            "key at the top level": (
+                'start-time = "1990-05-01T00:00:00"\n',
+                "'start-time' must be in the table [time], not at the top level",
+            ),
+            "key in another table": (
+                '[output]\nstart-time = "1990-05-01T00:00:00"\n',
+                "'start-time' must be in the table [time], not in the table [output]",
+            ),
+            "mesh key in the parent table": (
+                '[mesh]\nmatlab-mesh = "mesh.mat"\n',
+                "'matlab-mesh' must be in the table [mesh.matlab], not in the table [mesh]",
+            ),
+            "unknown table": ('[foo]\nstart-time = "1990-05-01T00:00:00"\n', "unknown table [foo]"),
+            "unknown subtable": ('[mesh.foo]\nmatlab-mesh = "mesh.mat"\n', "unknown table [mesh.foo]"),
+            "table of the default section": ("[options]\nhelp = true\n", "unknown table [options]"),
+        }
+        for name, (content, message) in cases.items():
+            with self.subTest(name):
+                self.assertIn(message, self._assert_rejected(content, *_MATLAB))
+
+    def test_missing_file_rejected(self):
+        stderr = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(stderr):
+            parse_cli_args(["--config-file", str(self.path)])
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn(str(self.path), stderr.getvalue())
+
+    def test_checks_apply_to_arguments_from_file(self):
+        message = self._assert_rejected('[mesh.elmer]\nelmer-mesh = "mesh/"\n')
+        self.assertIn("--elmer-mesh-crs-epsg is required", message)
+
+
+def _raise_value_error(message: str):
+    raise ValueError(message)
+
+
+class TestConfigFileFromArgs(unittest.TestCase):
+    """config_file_from_args writes the config file that sets the same arguments as a command line."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "ebfm.toml"
+
+    def test_file_gives_the_same_arguments(self):
+        cases = {
+            "mesh only": _MATLAB,
+            "elmer mesh": _ELMER + ["--netcdf-dem-mesh-unstructured", "dem.nc"],
+            "times": _CARRA2 + ["--start-time", "1990-05-01T00:00:00", "--end-time", "1990-05-02T00:00:00"],
+            "time step as number": _MATLAB + ["--time-step", "3"],
+            "durations": _MATLAB + ["--time-step", "PT1H", "--output-frequency", "PT6H"],
+            "numbers": _MATLAB + ["--numba-threads", "2", "--random-seed=-3"],
+            "flags": _CARRA2 + ["--fill-missing-elevation", "--no-shading", "--with-gpu", "--no-with-numba"],
+            "choices": _MATLAB + ["--calendar", "year_of_360_days", "--log-level-console", "DEBUG"],
+            "string with quotes and spaces": _MATLAB + ["--log-file", 'my "log" file.txt'],
+            "argument given twice": _MATLAB + ["--random-seed", "1", "--random-seed", "2"],
+        }
+        for name, args in cases.items():
+            with self.subTest(name):
+                self.path.write_text(config_file_from_args(args, _raise_value_error))
+                from_file = vars(parse_cli_args(["--config-file", str(self.path)]))
+                from_file.pop("config_file")
+                expected = vars(parse_cli_args(args))
+                expected.pop("config_file")
+                self.assertEqual(from_file, expected)
+
+    def test_only_given_arguments_written(self):
+        self.assertEqual(
+            config_file_from_args(_MATLAB, _raise_value_error), '[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n'
+        )
+
+    def test_command_line_only_arguments_left_out(self):
+        args = ["--config-file", "other.toml", "--config-file-out", "out.toml", "--dry-run", *_MATLAB]
+        self.assertEqual(config_file_from_args(args, _raise_value_error), '[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n')
+
+    def test_tables_in_the_order_of_help(self):
+        args = ["--random-seed", "1", "--end-time", "1979-01-03T00:00:00", "--start-time", "1979-01-02T00:00:00"]
+        self.assertEqual(
+            config_file_from_args(args + _MATLAB, _raise_value_error),
+            "[mesh.matlab]\n"
+            'matlab-mesh = "mesh.mat"\n'
+            "\n"
+            "[time]\n"
+            'start-time = "1979-01-02T00:00:00"\n'
+            'end-time = "1979-01-03T00:00:00"\n'
+            "\n"
+            "[diagnostics]\n"
+            "random-seed = 1\n",
+        )
+
+    def test_invalid_arguments_rejected(self):
+        cases = {
+            "unknown argument": ["--bogus", "1"],
+            "invalid choice": ["--calendar", "julian"],
+            "invalid type": ["--numba-threads", "two"],
+            "two meshes": _MATLAB + _CARRA2,
+        }
+        for name, args in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                config_file_from_args(args, _raise_value_error)
+
+
+class TestConfigFileOut(unittest.TestCase):
+    """--config-file-out holds the arguments of the run, from the command line and from --config-file."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_content_merges_config_file_and_command_line(self):
+        existing = self.dir / "existing.toml"
+        existing.write_text(
+            '[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n[physics]\nshading = true\n[diagnostics]\nrandom-seed = 2\n'
+        )
+        args = parse_cli_args(
+            ["--config-file", str(existing), "--no-shading", "--config-file-out", str(self.dir / "out.toml")]
+        )
+        self.assertEqual(
+            args.config_file_content,
+            '[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n\n[physics]\nshading = false\n\n[diagnostics]\nrandom-seed = 2\n',
+        )
+
+    def test_existing_file_rejected(self):
+        existing = self.dir / "out.toml"
+        existing.touch()
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(io.StringIO()):
+            parse_cli_args(_MATLAB + ["--config-file-out", str(existing)])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class TestDryRun(unittest.TestCase):
+    """--dry-run is rejected for runs coupled via YAC, where the other components would wait for EBFM."""
+
+    def test_uncoupled_run_accepted(self):
+        self.assertTrue(_parse("--dry-run").dry_run)
+
+    def test_fake_coupling_accepted(self):
+        self.assertTrue(_parse("--dry-run", "--couple-to-icon-atmo", "--fake-coupling").dry_run)
+
+    def test_coupled_run_rejected(self):
+        with self.assertRaises(SystemExit) as ctx, redirect_stderr(io.StringIO()):
+            _parse("--dry-run", "--couple-to-icon-atmo")
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class TestConfigFileSections(unittest.TestCase):
+    """The tables of a config file are the sections of --help."""
+
+    def test_every_key_in_a_section_of_its_own(self):
+        sections = _config_file_sections(build_parser())
+        self.assertNotIn("options", sections)
+        keys = [key for section in sections.values() for key in section]
+        self.assertEqual(len(keys), len(set(keys)))
+
+    def test_help_shows_the_sections(self):
+        help_text = build_parser().format_help()
+        for section in _config_file_sections(build_parser()):
+            with self.subTest(section):
+                self.assertIn(f"\n{section}:\n", help_text)
+
+
+class TestFlags(unittest.TestCase):
+    """Every flag a config file can set can be switched on and off, so the command line can override it."""
+
+    def test_every_flag_has_a_no_form(self):
+        parser = build_parser()
+        for action in parser._actions:
+            if action.nargs == 0 and action.option_strings[-1].removeprefix("--") not in _COMMAND_LINE_ONLY_KEYS:
+                with self.subTest(action.option_strings[0]):
+                    self.assertIsInstance(action, argparse.BooleanOptionalAction)
+
+    def test_no_form_switches_flag_off(self):
+        self.assertFalse(_parse("--with-gpu", "--no-with-gpu").with_gpu)
 
 
 class TestCliHelpOutput(unittest.TestCase):
