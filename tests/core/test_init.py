@@ -21,6 +21,7 @@ from ebfm.core.FINAL_create_restart_file import main as write_restart_file
 from ebfm.core.restart import RestartGeometry
 from ebfm.core.cli import parse_cli_args
 from ebfm.core.comm import defaultComm
+from ebfm.core.comm.gather import ColumnGather
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
 from ebfm.core.config.grid import GridConfig
 from ebfm.core.config.time import TimeConfig
@@ -81,7 +82,7 @@ def _build_out_dict() -> dict:
 
 def _write_restart_file(path: Path, with_missing_value: bool = False) -> None:
     io = {"writebootfile": True, "bootfileout": path}
-    write_restart_file(_build_out_dict(), io, np.arange(GPSUM))
+    write_restart_file(_build_out_dict(), io, ColumnGather(defaultComm, np.arange(GPSUM)))
 
     if with_missing_value:
         # Restart files produced by EBFM are always fully populated. To
@@ -173,7 +174,7 @@ class TestRestartInitGeometry(unittest.TestCase):
         write_restart_file(
             out,
             {"writebootfile": True, "bootfileout": self.bootfile},
-            np.arange(GPSUM),
+            ColumnGather(defaultComm, np.arange(GPSUM)),
         )
 
     def tearDown(self):
@@ -330,7 +331,9 @@ class TestRestartFileShapeValidation(unittest.TestCase):
         bootfile = Path(self.tmpdir.name) / f"restart_test_{name}.nc"
         out = _build_out_dict()
         out.update(overrides)
-        write_restart_file(out, {"writebootfile": True, "bootfileout": bootfile}, np.arange(GPSUM))
+        write_restart_file(
+            out, {"writebootfile": True, "bootfileout": bootfile}, ColumnGather(defaultComm, np.arange(GPSUM))
+        )
         return bootfile
 
     def test_per_layer_variable_stored_per_column_is_rejected(self):
@@ -484,7 +487,9 @@ class TestRestartColumnIds(unittest.TestCase):
         self.bootfile = Path(self.tmpdir.name) / "restart_test.nc"
         out = _build_out_dict()
         out["Tsurf"] = 250.0 + np.arange(GPSUM)
-        write_restart_file(out, {"writebootfile": True, "bootfileout": self.bootfile}, np.arange(GPSUM))
+        write_restart_file(
+            out, {"writebootfile": True, "bootfileout": self.bootfile}, ColumnGather(defaultComm, np.arange(GPSUM))
+        )
 
     def tearDown(self):
         self.tmpdir.cleanup()
@@ -501,7 +506,11 @@ class TestRestartColumnIds(unittest.TestCase):
         bootfile = self.bootfile.with_name("unordered.nc")
         out = _build_out_dict()
         out["Tsurf"] = 250.0 + np.arange(GPSUM)
-        write_restart_file(out, {"writebootfile": True, "bootfileout": bootfile}, np.array([30, 10, 40, 20, 0]))
+        write_restart_file(
+            out,
+            {"writebootfile": True, "bootfileout": bootfile},
+            ColumnGather(defaultComm, np.array([30, 10, 40, 20, 0])),
+        )
 
         with Dataset(bootfile) as ncfile:
             np.testing.assert_array_equal(ncfile.variables[COLUMN_ID_VARIABLE][:], [0, 10, 20, 30, 40])
@@ -538,7 +547,9 @@ class TestRestartFileOfTheWholeDomain(unittest.TestCase):
         out = _build_out_dict()
         out["Tsurf"] = 250.0 + np.arange(GPSUM)
         out["subT"] = 250.0 + np.arange(GPSUM)[:, np.newaxis] + np.zeros(NL)
-        write_restart_file(out, {"writebootfile": True, "bootfileout": self.bootfile}, self.FILE_COLUMN_IDS)
+        write_restart_file(
+            out, {"writebootfile": True, "bootfileout": self.bootfile}, ColumnGather(defaultComm, self.FILE_COLUMN_IDS)
+        )
 
     def tearDown(self):
         self.tmpdir.cleanup()
