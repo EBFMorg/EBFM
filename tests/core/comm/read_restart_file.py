@@ -7,8 +7,8 @@
 Usage: mpirun -np 3 python read_restart_file.py <restart file>
 
 Every column is held by one rank, and rank 2 holds none. The file also holds columns that the grid lacks, before,
-between and after those of the grid. Checks that every rank gets the rows of its own columns, in their order, and that
-no rank reads more than a chunk of the file.
+between and after those of the grid. Checks that every rank gets the rows of its own columns, in their order, with and
+without a redistribution, and that with one no rank reads more than a chunk of the file.
 """
 
 import sys
@@ -19,7 +19,7 @@ from netCDF4 import Dataset
 
 from ebfm.core import restart
 from ebfm.core.comm import defaultComm as comm
-from ebfm.core.comm.redistribute import ContiguousRedistribution
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.restart import (
     COLUMN_ID_VARIABLE,
     FORMAT_VERSION_ATTRIBUTE,
@@ -67,15 +67,19 @@ def recorded_values(ncfile, var_name, path, *rows):
 
 
 restart._values = recorded_values
-redistribution = ContiguousRedistribution(comm, local_ids)
-variables = restart.read_restart_file(restart_file, NL, {COLUMN_ID_VARIABLE: local_ids}, redistribution)
+for with_redistribution in (True, False):
+    distribution = ColumnDistribution(comm, local_ids, with_redistribution=with_redistribution)
+    assert (distribution.redistribution is not None) == with_redistribution
+    rows_read.clear()
+    variables = restart.read_restart_file(restart_file, NL, distribution)
 
-expected = state(local_ids)
-assert sorted(variables) == sorted(expected)
-for name in expected:
-    np.testing.assert_array_equal(variables[name], expected[name], err_msg=name)
-# A third of the range of the grid's column ids, which are consecutive in the file
-n_ids = grid_column_ids[-1] - grid_column_ids[0] + 1
-assert max(rows_read) <= n_ids // comm.size + 1, rows_read
+    expected = state(local_ids)
+    assert sorted(variables) == sorted(expected)
+    for name in expected:
+        np.testing.assert_array_equal(variables[name], expected[name], err_msg=name)
+    if with_redistribution:
+        # A third of the range of the grid's column ids, which are consecutive in the file
+        n_ids = grid_column_ids[-1] - grid_column_ids[0] + 1
+        assert max(rows_read) <= n_ids // comm.size + 1, rows_read
 
 print(f"rank {comm.rank}: ok")

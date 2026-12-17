@@ -9,6 +9,7 @@ import numpy as np
 from netCDF4 import Dataset, date2num
 
 from .LOOP_general_functions import is_first_time_step, is_output_time_step, is_final_time_step
+from .comm.distribution import ColumnDistribution
 from .comm.gather import ColumnGather
 
 _FILL_VALUE = -9999.0
@@ -163,14 +164,14 @@ def _write_output_variable(nc_file, varname, var_1D, time_index, grid, column):
         nc_file[varname][time_index, :, :] = var_2D
 
 
-def main(OUTFILE, io, OUT, grid, t, time, column, gather: ColumnGather):
+def main(OUTFILE, io, OUT, grid, t, time, column, distribution: ColumnDistribution):
     """
     Accumulate the output variables of this time step and write them to a NetCDF file every io["freqout"] steps.
 
     Structured grids are written on dimensions (time, y, x). Unstructured grids are written on dimensions
     (time, cell), with optional mesh topology if grid["mesh"] is available.
 
-    Collective over gather.comm: each rank accumulates its own columns, the root rank gathers the columns of
+    Collective over distribution.comm: each rank accumulates its own columns, the root rank gathers the columns of
     all ranks and writes them to a single file.
     """
     # Specify variables to be written
@@ -251,10 +252,10 @@ def main(OUTFILE, io, OUT, grid, t, time, column, gather: ColumnGather):
 
     # The root rank defines the file from the grid of all ranks
     if is_first_time_step(t):
-        io["output_grid"] = _gather_grid(gather, grid)
+        io["output_grid"] = _gather_grid(distribution.column_gather, grid)
 
     # Initialize NetCDF file at the first time step
-    if is_first_time_step(t) and gather.is_root:
+    if is_first_time_step(t) and distribution.is_root:
         os.makedirs(Path(io["outfile"]).parent, exist_ok=True)
 
         # Create NetCDF file
@@ -304,18 +305,18 @@ def main(OUTFILE, io, OUT, grid, t, time, column, gather: ColumnGather):
         time_days_since_1970 = date2num(time["TCUR"], units=time_units, calendar=time_calendar)
 
         # Write time variable
-        if gather.is_root:
+        if distribution.is_root:
             io["nc_file"]["time"][time_index] = time_days_since_1970
 
         # Write variables to NetCDF, gathering one variable at a time to limit the memory needed on the root rank
         for entry in OUTFILE["varsout"]:
             varname = entry[0]
-            var_1D = gather.gather(OUTFILE["TEMP"][varname])
-            if gather.is_root:
+            var_1D = distribution.column_gather.gather(OUTFILE["TEMP"][varname])
+            if distribution.is_root:
                 _write_output_variable(io["nc_file"], varname, var_1D, time_index, io["output_grid"], column)
 
     # Close the NetCDF file at the final time step
-    if is_final_time_step(t, time) and gather.is_root:
+    if is_final_time_step(t, time) and distribution.is_root:
         io["nc_file"].close()
 
     return io, OUTFILE

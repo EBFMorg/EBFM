@@ -153,65 +153,6 @@ def report_columns(header: str, bad: NDArray[np.intp], grid: GridDict, column_de
     return "\n".join(lines)
 
 
-def domain_mean(values, comm) -> float:
-    """
-    Mean of a per-column field over the columns of all ranks of comm.
-
-    Collective over comm. With a single rank it is np.mean(values). With several ranks it is the sum of the local
-    sums divided by the number of columns, which adds the values in a different order, so it can differ from the
-    serial mean in the last bits.
-
-    Parameters:
-        values: this rank's values of the field
-        comm: EBFM's MPI communicator
-
-    Returns:
-        float: the mean, the same on every rank
-    """
-    if comm.size == 1:
-        return np.mean(values)
-
-    # MPI has no mean reduction; sum and count are reduced together, element-wise
-    total, count = comm.allreduce(np.array([np.sum(values), len(values)], dtype=np.float64))
-    return total / count
-
-
-def validate_grid_distribution(grid: GridDict, comm) -> None:
-    """
-    Check that every column is held by exactly one rank of comm.
-
-    Collective over comm.
-
-    Parameters:
-        grid (GridDict): this rank's part of the grid
-        comm: EBFM's MPI communicator
-
-    Raises:
-        ValueError: on every rank, if a column is held by more than one rank
-    """
-    if comm.size == 1:
-        return
-
-    column_ids_per_rank = comm.gather(grid["column_id"], root=0)
-    n_duplicates = 0
-    if comm.rank == 0:
-        column_ids = np.concatenate(column_ids_per_rank)
-        n_duplicates = len(column_ids) - len(np.unique(column_ids))
-    n_duplicates = comm.bcast(n_duplicates, root=0)
-
-    if n_duplicates > 0:
-        raise ValueError(
-            f"Some columns are held by more than one of the {comm.size} MPI ranks ({n_duplicates} duplicates). "
-            "Each column must be held by exactly one rank, i.e. the grid must be distributed over the ranks."
-        )
-
-    if comm.rank == 0:
-        logger.warning(
-            f"Checked that each column is held by exactly one of the {comm.size} MPI ranks. The check "
-            "communicates the ids of all columns; pass --no-check-grid-distribution to skip it."
-        )
-
-
 class ShadingMethod(Enum):
     """Available shading algorithms for topographic shading.
 
