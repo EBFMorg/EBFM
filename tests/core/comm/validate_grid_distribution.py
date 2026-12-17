@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Check validate_grid_distribution on 3 MPI ranks that hold the 10 columns of a domain unevenly.
+"""Check ColumnDistribution.validate on 3 MPI ranks that hold the 10 columns of a domain unevenly.
 
 Usage: mpirun -np 3 python validate_grid_distribution.py {distinct|duplicate}
 
@@ -15,7 +15,7 @@ import sys
 import numpy as np
 
 from ebfm.core.comm import defaultComm as comm
-from ebfm.core.grid import validate_grid_distribution
+from ebfm.core.comm.distribution import ColumnDistribution
 
 assert comm.size == 3, f"Run on 3 ranks, not {comm.size}."
 mode = sys.argv[1]
@@ -24,10 +24,10 @@ column_ids = 100 + 7 * np.arange(10)
 columns = {0: [5, 1, 7, 3], 1: [0, 9, 2, 8, 4, 6], 2: []}[comm.rank]
 if mode == "duplicate" and comm.rank == 2:
     columns = [1]
-grid = {"column_id": column_ids[columns]}
+distribution = ColumnDistribution(comm, column_ids[columns])
 
 try:
-    validate_grid_distribution(grid, comm)
+    distribution.validate()
 except ValueError as e:
     print(f"rank {comm.rank}: {e}")
     sys.exit(0)

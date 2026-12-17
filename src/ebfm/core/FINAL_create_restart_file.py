@@ -9,6 +9,7 @@ import numpy as np
 
 import logging
 
+from .comm.distribution import ColumnDistribution
 from .comm.gather import ColumnGather
 from .comm.redistribute import ContiguousRedistribution
 from .restart import (
@@ -22,7 +23,7 @@ from .restart import (
 logger = logging.getLogger(__name__)
 
 
-def main(OUT, io, column_gather: ColumnGather, redistribution: ContiguousRedistribution | None = None):
+def main(OUT, io, distribution: ColumnDistribution):
     """
     Write the restart file (boot file) of the whole domain if io["writebootfile"] is set.
 
@@ -30,14 +31,13 @@ def main(OUT, io, column_gather: ColumnGather, redistribution: ContiguousRedistr
     so that the file does not depend on the partitioning of the run. Sets OUT["timelastsnow_netCDF"], also when no
     restart file is written.
 
-    Collective over the ranks of column_gather if io["writebootfile"] is set. With redistribution and a netCDF library
+    Collective over the ranks of distribution if io["writebootfile"] is set. With a redistribution and a netCDF library
     with parallel support, the ranks move their columns to contiguous chunks of the columns ordered by id and write
     their chunks to the file together. Otherwise, rank 0 gathers the columns of all ranks and writes the file.
 
     @param[in] OUT model state of this rank's columns
     @param[in] io I/O settings: writebootfile and bootfileout, whose directory is created if it does not exist
-    @param[in] column_gather gathers the columns of all ranks on rank 0
-    @param[in] redistribution moves the columns of all ranks to contiguous chunks, None on a single rank
+    @param[in] distribution combines the columns of all ranks on rank 0 or moves them to contiguous chunks
     """
     # float64 even if all times are whole days, for which date2num returns integers
     if len(OUT["timelastsnow"]) == 0:
@@ -56,10 +56,10 @@ def main(OUT, io, column_gather: ColumnGather, redistribution: ContiguousRedistr
     if not io["writebootfile"]:
         return
 
-    if redistribution is not None and has_parallel_netcdf():
-        _write_in_parallel(OUT, io, redistribution)
+    if distribution.redistribution is not None and has_parallel_netcdf():
+        _write_in_parallel(OUT, io, distribution.redistribution)
     else:
-        _write_on_rank_0(OUT, io, column_gather)
+        _write_on_rank_0(OUT, io, distribution.column_gather)
 
 
 def _restart_variables(OUT) -> dict[str, np.ndarray]:

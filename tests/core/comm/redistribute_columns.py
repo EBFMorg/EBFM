@@ -14,7 +14,7 @@ them back restores the arrays of every rank.
 import numpy as np
 
 from ebfm.core.comm import defaultComm as comm
-from ebfm.core.comm.redistribute import ContiguousRedistribution
+from ebfm.core.comm.redistribute import ContiguousRedistribution, GlobalColumns
 
 assert comm.size == 3, f"Run on 3 ranks, not {comm.size}."
 
@@ -35,7 +35,7 @@ for name, (column_ids, io_stride, columns_per_chunk) in CASES.items():
     columns = np.random.default_rng(0).permutation(len(column_ids))
     local_ids = column_ids[{0: columns[:18], 1: columns[18:], 2: columns[:0]}[comm.rank]]
 
-    redistribution = ContiguousRedistribution(comm, local_ids, io_stride)
+    redistribution = ContiguousRedistribution(comm, local_ids, GlobalColumns.from_local_ids(comm, local_ids), io_stride)
     values = redistribution.compute2contiguous(1.5 * local_ids)
     layers = redistribution.compute2contiguous(np.stack([local_ids, 2 * local_ids], axis=1).astype(np.int32))
 

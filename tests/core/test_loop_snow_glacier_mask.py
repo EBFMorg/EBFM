@@ -17,6 +17,8 @@ import unittest
 
 import numpy as np
 
+from ebfm.core.comm import defaultComm
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import ColumnDiscretizationConfig
 
 DT = 1.0 / 24.0
@@ -42,7 +44,13 @@ class TestGlacierMaskDoesNotChangeLayers(unittest.TestCase):
         """Columns as INIT sets them up, in cold weather without snow, melt or rain."""
         grid = {"mask": np.array(mask, dtype=bool)}
         OUT, IN, _ = self.INIT.init_initial_conditions(
-            self.C, grid, io={}, time={"ts": 0.0}, column=self.column, init_with_restart_file=False
+            self.C,
+            grid,
+            io={},
+            time={"ts": 0.0},
+            column=self.column,
+            distribution=ColumnDistribution(defaultComm, np.arange(len(mask))),
+            init_with_restart_file=False,
         )
         gpsum = len(mask)
         for name in ("melt", "moist_deposition", "moist_sublimation", "moist_condensation", "moist_evaporation"):

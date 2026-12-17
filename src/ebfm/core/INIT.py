@@ -20,12 +20,11 @@ from .grid import (
     GridInputType,
     GridDict,
     ShadingMethod,
-    domain_mean,
     glacier_mask,
     number_of_columns,
     validate_grid,
 )
-from .comm.redistribute import ContiguousRedistribution
+from .comm.distribution import ColumnDistribution
 from .restart import RestartGeometry, read_restart_file
 
 from .constants import DAYS_PER_YEAR, LATENT_HEAT_OF_FUSION, MELTING_POINT, SECONDS_PER_DAY, WATER_DENSITY
@@ -217,19 +216,29 @@ def init_constants():
     return C
 
 
-def init_grid(grid: GridDict, config: GridConfig, comm):
+def init_grid(
+    grid: GridDict, config: GridConfig, comm, *, with_redistribution: bool = False
+) -> tuple[GridDict, ColumnDistribution]:
     """
     Initializes the GridDict based on the given GridConfig.
 
     * Depending on provided grid file in GridConfig parses the grid and stores it in GridDict.
     * Adds elevation to the grid if a DEM file is provided in GridConfig.
     * Calculates grid slopes and aspects for shading when grid type is MATLAB.
-    * Computes the mean latitude of the whole domain. Collective over comm.
+    * Computes the mean latitude of the whole domain.
+
+    Collective over comm.
 
     Parameters:
         grid (GridDict): Dictionary to store grid-related parameters.
         config (GridConfig): Grid configuration object containing settings for grid initialization.
         comm: EBFM's MPI communicator, whose ranks hold the columns of the domain.
+        with_redistribution (bool): Whether the distribution needs the redistribution to contiguous chunks, the same
+            on every rank.
+
+    Returns:
+        grid (GridDict): This rank's part of the grid.
+        distribution (ColumnDistribution): Distribution of the columns of the grid over the ranks of comm.
     """
     grid["is_parallel_run"] = comm.size > 1
     grid["is_partitioned"] = config.is_partitioned
@@ -397,13 +406,15 @@ def init_grid(grid: GridDict, config: GridConfig, comm):
     else:
         raise ValueError(f"Unsupported grid input type {config.grid_type} specified in configuration.")
 
+    distribution = ColumnDistribution(comm, grid["column_id"], with_redistribution=with_redistribution)
+
     # Mean latitude of the whole domain, i.e. over the columns of all MPI ranks, not only those of this rank; the same
     # on every rank. The water vapour transmissivity in LOOP_EBM_SWin depends on it.
-    grid["lat_mean_whole_domain"] = domain_mean(grid["lat"], comm)
+    grid["lat_mean_whole_domain"] = distribution.mean(grid["lat"])
 
     validate_grid(grid)
 
-    return grid
+    return grid, distribution
 
 
 def _read_elmer_mesh(config: GridConfig) -> Mesh:
@@ -568,9 +579,9 @@ def init_initial_conditions(
     io,
     time,
     column: ColumnDiscretizationConfig,
+    distribution: ColumnDistribution,
     init_with_restart_file: bool,
     restart_init_geometry: RestartGeometry | None = None,
-    redistribution: ContiguousRedistribution | None = None,
 ):
     """
     Sets the model's initial conditions at the start of the simulation.
@@ -581,13 +592,12 @@ def init_initial_conditions(
         io (dict): Dictionary with I/O settings (e.g. bootfilein, bootfileout, homedir).
         time (dict): Dictionary with time-related parameters (e.g. ts).
         column (ColumnDiscretizationConfig): How each column is divided into layers.
+        distribution (ColumnDistribution): Distribution of the columns of the grid over the MPI ranks.
         init_with_restart_file (bool): Flag indicating whether to initialize from a restart file or set manually.
         restart_init_geometry (RestartGeometry | None): Which glacier mask and surface elevation a restart
             resumes on: those of the restart file, i.e. grid["mask"] = OUT["mask"] and
             grid["z"] = OUT["surface_elevation"], or those of the mesh. Needed only if the two differ, e.g. after a
             run coupled to Elmer/Ice.
-        redistribution (ContiguousRedistribution): Moves the columns of the grid between the ranks to read a restart
-            file, None on a single rank.
 
     Returns:
         OUT (dict): Dictionary containing model outputs initialized with default or restart file values.
@@ -612,7 +622,7 @@ def init_initial_conditions(
     if init_with_restart_file:
         logger.info(f"Initialize from restart file: {io['bootfilein']}...")
 
-        OUT = read_restart_file(io["bootfilein"], nl, grid, redistribution)
+        OUT = read_restart_file(io["bootfilein"], nl, distribution)
 
         OUT["timelastsnow"] = num2date(
             OUT["timelastsnow_netCDF"],

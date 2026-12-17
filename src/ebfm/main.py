@@ -17,9 +17,7 @@ from ebfm.core import (
     LOOP_mass_balance,
 )
 from ebfm.core import LOOP_write_to_file, FINAL_create_restart_file
-from ebfm.core.comm.gather import ColumnGather
-from ebfm.core.comm.redistribute import ContiguousRedistribution
-from ebfm.core.grid import validate_grid_distribution
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import CouplingConfig, GridConfig, TimeConfig, ForcingConfig, OutputConfig
 from ebfm.core.logger import Logger, setup_logging, log_levels_map, getLogger
 from ebfm.core.restart import RestartGeometry, has_parallel_netcdf
@@ -80,14 +78,15 @@ def _format_stats(arr: np.ndarray) -> str:
     return f"min={arr.min():.4e}  max={arr.max():.4e}  mean={arr.mean():.4e}"
 
 
-def dump_reference(logger, OUT, filepath: str, gather: ColumnGather):
+def dump_reference(logger, OUT, filepath: str, distribution: ColumnDistribution):
     """
     Save key output arrays to a .npz file for later comparison.
 
-    Collective over gather.comm: the root rank gathers the columns of all ranks and writes them, ordered by column id.
+    Collective over distribution.comm: the root rank gathers the columns of all ranks and writes them, ordered by
+    column id.
     """
-    data = {k: gather.gather(OUT[k]) for k in _REFERENCE_KEYS if k in OUT}
-    if not gather.is_root:
+    data = {k: distribution.column_gather.gather(OUT[k]) for k in _REFERENCE_KEYS if k in OUT}
+    if not distribution.is_root:
         return
 
     missing = [k for k in _REFERENCE_KEYS if k not in OUT]
@@ -97,18 +96,19 @@ def dump_reference(logger, OUT, filepath: str, gather: ColumnGather):
     logger.info(f"[DUMP] Reference snapshot saved to '{filepath}' (keys: {list(data.keys())})")
 
 
-def print_diagnostics(grid, OUT, t, gather: ColumnGather):
+def print_diagnostics(grid, OUT, t, distribution: ColumnDistribution):
     """
     Log key diagnostic values each timestep for performance and correctness analysis.
 
-    Collective over gather.comm: the root rank gathers the columns of all ranks and logs the values of the whole grid.
+    Collective over distribution.comm: the root rank gathers the columns of all ranks and logs the values of the
+    whole grid.
     """
-    smb = gather.gather(OUT["smb"]) if "smb" in OUT else None
-    smb_cum = gather.gather(OUT["smb_cumulative"]) if "smb_cumulative" in OUT else None
-    if not gather.is_root:
+    smb = distribution.column_gather.gather(OUT["smb"]) if "smb" in OUT else None
+    smb_cum = distribution.column_gather.gather(OUT["smb_cumulative"]) if "smb_cumulative" in OUT else None
+    if not distribution.is_root:
         return
 
-    gpsum = len(gather.column_ids)
+    gpsum = distribution.global_columns.count
     has_shading = grid.get("has_shading", False)
 
     diagnostics_logger.info(f"[t={t + 1}] gpsum={gpsum}, shading={'on' if has_shading else 'off'}")
@@ -180,8 +180,6 @@ def _main_impl():
         ebfm_comm = comm_mpi.do_comm_splitting(args.local_group_label, coupling_config)
     else:
         ebfm_comm = ebfm.core.comm.defaultComm
-
-    is_parallel_run = ebfm_comm.size > 1
 
     coupler_cls = ebfm.coupling.select_coupler_class(coupling_config)
     coupler = coupler_cls(coupling_config=coupling_config)
@@ -265,26 +263,20 @@ def _main_impl():
     set_random_seed(logger, args.random_seed, ebfm_comm)
 
     C = INIT.init_constants()
-    grid = INIT.init_grid(grid, grid_config, ebfm_comm)
+    # The ranks read and write restart files in contiguous chunks of the columns, which needs the redistribution
+    uses_restart_files = args.restart_init or io["writebootfile"]
+    grid, distribution = INIT.init_grid(grid, grid_config, ebfm_comm, with_redistribution=uses_restart_files)
+    # Uncomment this to deactivate the redistribution: ranks read their own rows, rank 0 gathers and writes
+    # distribution.redistribution = None
 
     # Each rank must compute its own columns, otherwise the ranks would repeat each other's work
-    if args.check_grid_distribution and is_parallel_run:
-        validate_grid_distribution(grid, ebfm_comm)
+    if args.check_grid_distribution:
+        distribution.validate()
 
-    # Rank 0 collects the columns of all ranks, e.g. to write them to the output file or for --dump-reference
-    column_gather = ColumnGather(ebfm_comm, grid["column_id"])
-    # The ranks read and write restart files in contiguous chunks of the columns
-    uses_restart_files = args.restart_init or io["writebootfile"]
-    redistribution = (
-        ContiguousRedistribution(ebfm_comm, grid["column_id"]) if is_parallel_run and uses_restart_files else None
-    )
-    # Uncomment this to deactivate the redistribution: ranks read their own rows, rank 0 gathers and writes
-    # redistribution = None
-
-    if ebfm_comm.size > 1 and not grid["is_partitioned"]:
+    if distribution.is_parallel and not grid["is_partitioned"]:
         logger.info(f"Rank 0 writes the output of all {ebfm_comm.size} ranks.")
 
-    if ebfm_comm.size > 1 and ebfm_comm.rank == 0 and io["writebootfile"] and not has_parallel_netcdf():
+    if distribution.is_parallel and distribution.is_root and io["writebootfile"] and not has_parallel_netcdf():
         logger.warning(
             "netCDF4 has no parallel support, so rank 0 gathers the columns of all ranks and writes the restart file "
             "alone. Install netCDF4 built against a netCDF-C library with parallel support to write it from all ranks."
@@ -296,11 +288,11 @@ def _main_impl():
         io,
         time,
         column,
+        distribution,
         init_with_restart_file=args.restart_init,
         restart_init_geometry=(
             None if args.restart_init_geometry is None else RestartGeometry(args.restart_init_geometry)
         ),
-        redistribution=redistribution,
     )
 
     coupler.setup(grid, time_config)
@@ -366,7 +358,7 @@ def _main_impl():
             assert not np.isnan(IN["LWin"]).any(), "LWin: NaN received from ICON"
 
         # Read/set meteorological forcing
-        IN, OUT = LOOP_climate_forcing.main(C, grid, IN, t, time, OUT, forcing_config, column_gather)
+        IN, OUT = LOOP_climate_forcing.main(C, grid, IN, t, time, OUT, forcing_config, distribution)
 
         # Run surface energy balance model
         OUT = LOOP_EBM.main(C, OUT, IN, time, grid, coupler)
@@ -409,7 +401,7 @@ def _main_impl():
         OUT = LOOP_mass_balance.main(OUT, IN, C)
 
         if args.print_diagnostics:
-            print_diagnostics(grid, OUT, t, column_gather)
+            print_diagnostics(grid, OUT, t, distribution)
 
         if coupler.has_coupling_to("elmer_ice"):
             elmer_ice = coupler.get_component("elmer_ice")
@@ -461,17 +453,17 @@ def _main_impl():
         # Write output to files (for unpartitioned grids only; see the warning emitted before the time loop)
         # TODO: partitioned output should be supported in a dedicated parallel-safe writer.
         if not grid["is_partitioned"]:
-            io, OUTFILE = LOOP_write_to_file.main(OUTFILE, io, OUT, grid, t, time, column, column_gather)
+            io, OUTFILE = LOOP_write_to_file.main(OUTFILE, io, OUT, grid, t, time, column, distribution)
         else:
             logger.warning("Skipping writing output to file for partitioned runs.")
 
     # Write restart file
-    FINAL_create_restart_file.main(OUT, io, column_gather, redistribution)
+    FINAL_create_restart_file.main(OUT, io, distribution)
 
     logger.info("Time loop completed.")
 
     if args.dump_reference:
-        dump_reference(logger, OUT, args.dump_reference, column_gather)
+        dump_reference(logger, OUT, args.dump_reference, distribution)
 
     coupler.finalize()
 

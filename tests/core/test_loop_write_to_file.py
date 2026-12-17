@@ -15,7 +15,7 @@ from netCDF4 import Dataset
 from ebfm.core import LOOP_write_to_file
 from ebfm.core.LOOP_write_to_file import _output_dimensions, main as write_output
 from ebfm.core.comm import defaultComm
-from ebfm.core.comm.gather import ColumnGather
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import ColumnDiscretizationConfig
 
 NL = 4
@@ -137,7 +137,7 @@ def _write_single_step(outdir, grid, extra_out=None):
     io = {"outfile": outfile_path, "freqout": 1}
     time = {"TCUR": datetime(2020, 1, 1), "tn": 1}
 
-    _, outfile = write_output({}, io, out, grid, 0, time, column, ColumnGather(defaultComm, grid["column_id"]))
+    _, outfile = write_output({}, io, out, grid, 0, time, column, ColumnDistribution(defaultComm, grid["column_id"]))
 
     return outfile_path, outfile, out
 

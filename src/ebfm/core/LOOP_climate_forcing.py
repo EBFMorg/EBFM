@@ -7,6 +7,7 @@ from isodate.duration import Duration
 from netCDF4 import Dataset
 import numpy as np
 
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.comm.gather import ColumnGather
 from ebfm.core.config import ForcingConfig, ForcingType
 
@@ -16,7 +17,7 @@ from ebfm.core.constants import WATER_DENSITY
 logger = logging.getLogger(__name__)
 
 
-def main(C, grid, IN, t, time, OUT, config: ForcingConfig, gather: ColumnGather) -> tuple[dict, dict]:
+def main(C, grid, IN, t, time, OUT, config: ForcingConfig, distribution: ColumnDistribution) -> tuple[dict, dict]:
     """
     Meteorological forcing: Specify or read meteorological input and derive
     associated meteorological fields.
@@ -29,7 +30,8 @@ def main(C, grid, IN, t, time, OUT, config: ForcingConfig, gather: ColumnGather)
         time (dict): Time-related variables.
         OUT (dict): Output variables from the model.
         config (ForcingConfig): Meteorological forcing configuration.
-        gather (ColumnGather): Gathers the columns of all MPI ranks, for the lapse rate of the whole domain.
+        distribution (ColumnDistribution): Distribution of the columns over the MPI ranks, for the lapse rate of the
+            whole domain.
 
     Returns:
         Updated IN and OUT dictionaries. Fields include:
@@ -91,7 +93,7 @@ def main(C, grid, IN, t, time, OUT, config: ForcingConfig, gather: ColumnGather)
 
     # Potential temperature and lapse rate
     IN["Theta"] = IN["T"] * (C["Pref"] / IN["Pres"]) ** (C["Rd"] / C["Cp"])
-    IN["Theta_lapse"] = _potential_temperature_lapse_rate(grid["z"], IN["Theta"], gather)
+    IN["Theta_lapse"] = _potential_temperature_lapse_rate(grid["z"], IN["Theta"], distribution.column_gather)
 
     ###########################################################
     # STORE RELEVANT VARIABLES IN OUT

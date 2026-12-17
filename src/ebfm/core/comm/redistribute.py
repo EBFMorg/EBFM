@@ -29,14 +29,21 @@ class GlobalColumns:
         @param[in] comm communicator whose ranks hold the columns
         @param[in] column_ids global ids of the columns this rank holds, may be empty
         """
-        from mpi4py import MPI
-
+        column_ids = np.asarray(column_ids, dtype=np.int64)
         # A rank without columns passes values that affect neither the minimum nor the maximum
         limits = np.iinfo(np.int64)
+        count = len(column_ids)
+        lowest_id = int(column_ids.min(initial=limits.max))
+        highest_id = int(column_ids.max(initial=limits.min))
+        if comm.size == 1:
+            return cls(count, lowest_id, highest_id)
+
+        from mpi4py import MPI
+
         return cls(
-            count=comm.allreduce(len(column_ids), op=MPI.SUM),
-            lowest_id=comm.allreduce(int(column_ids.min(initial=limits.max)), op=MPI.MIN),
-            highest_id=comm.allreduce(int(column_ids.max(initial=limits.min)), op=MPI.MAX),
+            count=comm.allreduce(count, op=MPI.SUM),
+            lowest_id=comm.allreduce(lowest_id, op=MPI.MIN),
+            highest_id=comm.allreduce(highest_id, op=MPI.MAX),
         )
 
     @property
@@ -64,12 +71,12 @@ class ContiguousRedistribution:
     order.
     """
 
-    def __init__(self, comm: Comm, column_ids: NDArray[np.integer], io_stride: int = 1):
+    def __init__(self, comm: Comm, column_ids: NDArray[np.integer], global_columns: GlobalColumns, io_stride: int = 1):
         """
         @param[in] comm communicator whose ranks hold the columns
         @param[in] column_ids global ids of the columns this rank holds (grid["column_id"]); no other rank may hold
-            them, as ebfm.core.grid.validate_grid_distribution checks (the columns are independent, so there are no
-            halos)
+            them, as ColumnDistribution.validate checks (the columns are independent, so there are no halos)
+        @param[in] global_columns summary of the columns of all ranks
         @param[in] io_stride distance between the I/O ranks, 1 if all ranks are I/O ranks
         """
         from mpi4py import MPI
@@ -80,7 +87,7 @@ class ContiguousRedistribution:
         column_ids = np.asarray(column_ids, dtype=np.int64)
         self.n_local_columns = len(column_ids)
 
-        self.global_columns = GlobalColumns.from_local_ids(comm, column_ids)
+        self.global_columns = global_columns
 
         # Block partition of the range of ids over the I/O ranks 0, io_stride, 2 * io_stride, ...: the r-th of them owns
         # the ids from lowest_id + r * id_range // n_io_ranks on

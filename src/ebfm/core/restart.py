@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 from netCDF4 import Dataset
 
-from .comm.redistribute import ContiguousRedistribution
+from .comm.distribution import ColumnDistribution
 
 
 class RestartGeometry(Enum):
@@ -166,23 +166,21 @@ def validate_all_variables_present(var_names, source: Path) -> None:
         raise ValueError(f"Restart file {source} is missing the required variable(s): {', '.join(missing)}.")
 
 
-def read_restart_file(path: Path, nl: int, grid, redistribution: ContiguousRedistribution | None = None) -> dict:
+def read_restart_file(path: Path, nl: int, distribution: ColumnDistribution) -> dict:
     """
     Read the rows of this rank's columns from a restart file.
 
     The rows are matched to the columns by the `column_id` variable. The grid may hold only some of the columns of the
     file.
 
-    With redistribution, collective over its communicator: every rank reads the rows of a contiguous chunk of the
+    With a redistribution, collective over distribution.comm: every rank reads the rows of a contiguous chunk of the
     columns ordered by id, so that the ranks together read the file once, even if the ids of a rank's columns are
     scattered.
 
     Parameters:
         path (Path): Restart file to read
         nl (int): Number of layers per column
-        grid (dict): This rank's part of the grid
-        redistribution (ContiguousRedistribution): Moves the columns of the grid between the ranks, None on a single
-            rank
+        distribution (ColumnDistribution): Distribution of the columns of the grid over the ranks
 
     Returns:
         dict: every variable of the file except `column_id`, with the rows of this rank's columns
@@ -190,7 +188,8 @@ def read_restart_file(path: Path, nl: int, grid, redistribution: ContiguousRedis
     Raises:
         ValueError: if the file does not match the columns
     """
-    column_ids = np.asarray(grid["column_id"]) if redistribution is None else redistribution.column_ids
+    redistribution = distribution.redistribution
+    column_ids = np.asarray(distribution.local_column_ids) if redistribution is None else redistribution.column_ids
     with Dataset(path, "r") as ncfile:
         if FORMAT_VERSION_ATTRIBUTE in ncfile.ncattrs():
             format_version = ncfile.getncattr(FORMAT_VERSION_ATTRIBUTE)

@@ -16,8 +16,9 @@ import numpy as np
 import pytest
 
 from ebfm.core.comm import defaultComm
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.comm.gather import ColumnGather
-from ebfm.core.grid import domain_mean, validate_grid_distribution
+from ebfm.core.comm.redistribute import GlobalColumns
 
 COMM_TESTS = Path(__file__).resolve().parent / "comm"
 TIMEOUT = 120
@@ -86,7 +87,7 @@ def test_restart_file_read_on_three_ranks(tmp_path):
 def test_domain_mean_on_a_single_rank_is_the_serial_mean():
     values = np.array([61.3, 78.2, 80.1, 72.9])
 
-    assert domain_mean(values, defaultComm) == np.mean(values)
+    assert ColumnDistribution(defaultComm, np.arange(4)).mean(values) == np.mean(values)
 
 
 @requires_mpirun
@@ -99,7 +100,16 @@ def test_domain_mean_on_three_ranks():
 
 
 def test_single_rank_holds_every_column():
-    validate_grid_distribution({"column_id": np.array([4, 2, 9])}, defaultComm)  # must not raise
+    ColumnDistribution(defaultComm, np.array([4, 2, 9])).validate()  # must not raise
+
+
+def test_single_rank_needs_no_redistribution():
+    distribution = ColumnDistribution(defaultComm, np.array([4, 2, 9], dtype=np.int32), with_redistribution=True)
+
+    assert distribution.is_root
+    assert not distribution.is_parallel
+    assert distribution.redistribution is None
+    assert distribution.global_columns == GlobalColumns(count=3, lowest_id=2, highest_id=9)
 
 
 @requires_mpirun

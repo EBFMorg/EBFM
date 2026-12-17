@@ -21,7 +21,7 @@ from ebfm.core.FINAL_create_restart_file import main as write_restart_file
 from ebfm.core.restart import RestartGeometry
 from ebfm.core.cli import parse_cli_args
 from ebfm.core.comm import defaultComm
-from ebfm.core.comm.gather import ColumnGather
+from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
 from ebfm.core.config.grid import GridConfig
 from ebfm.core.config.time import TimeConfig
@@ -60,6 +60,11 @@ def _make_grid(number_of_columns: int = GPSUM) -> dict:
     }
 
 
+def _make_distribution(grid: dict) -> ColumnDistribution:
+    """All columns of the grid on a single rank."""
+    return ColumnDistribution(defaultComm, grid["column_id"])
+
+
 def _build_out_dict() -> dict:
     return {
         "subZ": np.full((GPSUM, NL), 1.0),
@@ -82,7 +87,7 @@ def _build_out_dict() -> dict:
 
 def _write_restart_file(path: Path, with_missing_value: bool = False) -> None:
     io = {"writebootfile": True, "bootfileout": path}
-    write_restart_file(_build_out_dict(), io, ColumnGather(defaultComm, np.arange(GPSUM)))
+    write_restart_file(_build_out_dict(), io, ColumnDistribution(defaultComm, np.arange(GPSUM)))
 
     if with_missing_value:
         # Restart files produced by EBFM are always fully populated. To
@@ -121,7 +126,9 @@ class TestInitFromRestartFile(unittest.TestCase):
         io = {"bootfilein": self.bootfile}
         time = {}
 
-        OUT, _, _ = init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
+        OUT, _, _ = init_initial_conditions(
+            C, grid, io, time, _make_column(), _make_distribution(grid), init_with_restart_file=True
+        )
 
         for var_name in ("subZ", "subW", "subD", "subS", "subT", "subTmean", "Tsurf", "ys", "alb_snow"):
             with self.subTest(var_name=var_name):
@@ -134,7 +141,9 @@ class TestInitFromRestartFile(unittest.TestCase):
         io = {"bootfilein": self.bootfile}
         time = {}
 
-        OUT, _, _ = init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
+        OUT, _, _ = init_initial_conditions(
+            C, grid, io, time, _make_column(), _make_distribution(grid), init_with_restart_file=True
+        )
 
         np.testing.assert_array_equal(OUT["subZ"], np.full((GPSUM, NL), 1.0))
         np.testing.assert_array_equal(OUT["subD"], np.full((GPSUM, NL), 1.0))
@@ -149,7 +158,9 @@ class TestInitFromRestartFile(unittest.TestCase):
         time = {}
 
         with self.assertRaises(AssertionError):
-            init_initial_conditions(C, grid, io, time, _make_column(), init_with_restart_file=True)
+            init_initial_conditions(
+                C, grid, io, time, _make_column(), _make_distribution(grid), init_with_restart_file=True
+            )
 
 
 class TestRestartInitGeometry(unittest.TestCase):
@@ -174,7 +185,7 @@ class TestRestartInitGeometry(unittest.TestCase):
         write_restart_file(
             out,
             {"writebootfile": True, "bootfileout": self.bootfile},
-            ColumnGather(defaultComm, np.arange(GPSUM)),
+            ColumnDistribution(defaultComm, np.arange(GPSUM)),
         )
 
     def tearDown(self):
@@ -188,6 +199,7 @@ class TestRestartInitGeometry(unittest.TestCase):
             {"bootfilein": self.bootfile},
             {},
             _make_column(),
+            _make_distribution(grid),
             init_with_restart_file=True,
             restart_init_geometry=restart_init_geometry,
         )
@@ -235,6 +247,7 @@ class TestRestartInitGeometry(unittest.TestCase):
             {"bootfilein": None},
             {"ts": 0.0},
             _make_column(),
+            _make_distribution(grid),
             init_with_restart_file=False,
         )
 
@@ -251,7 +264,13 @@ class TestInitialLayers(unittest.TestCase):
         grid = {"mask": np.array([True, False, True, False, False])}
 
         OUT, _, _ = init_initial_conditions(
-            INIT.init_constants(), grid, io={}, time={"ts": 0.0}, column=column, init_with_restart_file=False
+            INIT.init_constants(),
+            grid,
+            io={},
+            time={"ts": 0.0},
+            column=column,
+            distribution=ColumnDistribution(defaultComm, np.arange(5)),
+            init_with_restart_file=False,
         )
 
         # Thickness doubles one layer above each split index.
@@ -294,13 +313,20 @@ class TestRestartFileShapeValidation(unittest.TestCase):
                 column = ColumnDiscretizationConfig(nl=nl, split=(2,))
                 with self.assertRaisesRegex(ValueError, r"'subZ'.*must have shape"):
                     init_initial_conditions(
-                        self.C, _make_grid(), self.io, self.time, column, init_with_restart_file=True
+                        self.C,
+                        _make_grid(),
+                        self.io,
+                        self.time,
+                        column,
+                        _make_distribution(_make_grid()),
+                        init_with_restart_file=True,
                     )
 
     def test_grid_with_a_column_the_file_lacks_is_rejected(self):
         with self.assertRaisesRegex(ValueError, r"holds no row for 1 of the 6 columns, e.g. for column id 5"):
+            grid = _make_grid(GPSUM + 1)
             init_initial_conditions(
-                self.C, _make_grid(GPSUM + 1), self.io, self.time, _make_column(), init_with_restart_file=True
+                self.C, grid, self.io, self.time, _make_column(), _make_distribution(grid), init_with_restart_file=True
             )
 
     def test_restart_file_with_wrong_length_per_column_variable_is_rejected(self):
@@ -318,12 +344,19 @@ class TestRestartFileShapeValidation(unittest.TestCase):
                 {"bootfilein": bootfile_short},
                 self.time,
                 _make_column(),
+                _make_distribution(_make_grid()),
                 init_with_restart_file=True,
             )
 
     def _load(self, bootfile):
         return init_initial_conditions(
-            self.C, _make_grid(), {"bootfilein": bootfile}, self.time, _make_column(), init_with_restart_file=True
+            self.C,
+            _make_grid(),
+            {"bootfilein": bootfile},
+            self.time,
+            _make_column(),
+            _make_distribution(_make_grid()),
+            init_with_restart_file=True,
         )
 
     def _write_with(self, name: str, **overrides) -> Path:
@@ -332,7 +365,7 @@ class TestRestartFileShapeValidation(unittest.TestCase):
         out = _build_out_dict()
         out.update(overrides)
         write_restart_file(
-            out, {"writebootfile": True, "bootfileout": bootfile}, ColumnGather(defaultComm, np.arange(GPSUM))
+            out, {"writebootfile": True, "bootfileout": bootfile}, ColumnDistribution(defaultComm, np.arange(GPSUM))
         )
         return bootfile
 
@@ -396,6 +429,7 @@ class TestRestartFileShapeValidation(unittest.TestCase):
                 {"bootfilein": bootfile_3d},
                 self.time,
                 _make_column(),
+                _make_distribution(_make_grid()),
                 init_with_restart_file=True,
             )
 
@@ -412,6 +446,7 @@ class TestRestartFileShapeValidation(unittest.TestCase):
             {"bootfilein": bootfile_scalar},
             self.time,
             _make_column(),
+            _make_distribution(_make_grid()),
             init_with_restart_file=True,
         )
 
@@ -441,6 +476,7 @@ class TestRestartFormatVersion(unittest.TestCase):
             {"bootfilein": self.bootfile},
             {},
             _make_column(),
+            _make_distribution(_make_grid()),
             init_with_restart_file=True,
         )
 
@@ -488,7 +524,9 @@ class TestRestartColumnIds(unittest.TestCase):
         out = _build_out_dict()
         out["Tsurf"] = 250.0 + np.arange(GPSUM)
         write_restart_file(
-            out, {"writebootfile": True, "bootfileout": self.bootfile}, ColumnGather(defaultComm, np.arange(GPSUM))
+            out,
+            {"writebootfile": True, "bootfileout": self.bootfile},
+            ColumnDistribution(defaultComm, np.arange(GPSUM)),
         )
 
     def tearDown(self):
@@ -497,7 +535,13 @@ class TestRestartColumnIds(unittest.TestCase):
     def _load(self, bootfile, column_ids):
         grid = {**_make_grid(), "column_id": column_ids}
         OUT, _, _ = init_initial_conditions(
-            {"alb_ice": 0.5}, grid, {"bootfilein": bootfile}, {}, _make_column(), init_with_restart_file=True
+            {"alb_ice": 0.5},
+            grid,
+            {"bootfilein": bootfile},
+            {},
+            _make_column(),
+            _make_distribution(grid),
+            init_with_restart_file=True,
         )
         return OUT
 
@@ -509,7 +553,7 @@ class TestRestartColumnIds(unittest.TestCase):
         write_restart_file(
             out,
             {"writebootfile": True, "bootfileout": bootfile},
-            ColumnGather(defaultComm, np.array([30, 10, 40, 20, 0])),
+            ColumnDistribution(defaultComm, np.array([30, 10, 40, 20, 0])),
         )
 
         with Dataset(bootfile) as ncfile:
@@ -548,7 +592,9 @@ class TestRestartFileOfTheWholeDomain(unittest.TestCase):
         out["Tsurf"] = 250.0 + np.arange(GPSUM)
         out["subT"] = 250.0 + np.arange(GPSUM)[:, np.newaxis] + np.zeros(NL)
         write_restart_file(
-            out, {"writebootfile": True, "bootfileout": self.bootfile}, ColumnGather(defaultComm, self.FILE_COLUMN_IDS)
+            out,
+            {"writebootfile": True, "bootfileout": self.bootfile},
+            ColumnDistribution(defaultComm, self.FILE_COLUMN_IDS),
         )
 
     def tearDown(self):
@@ -557,7 +603,13 @@ class TestRestartFileOfTheWholeDomain(unittest.TestCase):
     def _load(self, bootfile, column_ids):
         grid = {**_make_grid(len(column_ids)), "column_id": np.asarray(column_ids)}
         OUT, _, _ = init_initial_conditions(
-            {"alb_ice": 0.5}, grid, {"bootfilein": bootfile}, {}, _make_column(), init_with_restart_file=True
+            {"alb_ice": 0.5},
+            grid,
+            {"bootfilein": bootfile},
+            {},
+            _make_column(),
+            _make_distribution(grid),
+            init_with_restart_file=True,
         )
         return OUT
 
@@ -695,7 +747,7 @@ class TestMatlabShadingLookupTable(unittest.TestCase):
         args = parse_cli_args(["--matlab-mesh", str(_MATLAB_MESH), shading_flag])
         grid_config = GridConfig(args)
         grid, _, _, _ = init_config(TimeConfig(args), grid_config, OutputConfig(args), Path(self.tmpdir.name), False)
-        return init_grid(grid, grid_config, defaultComm)
+        return init_grid(grid, grid_config, defaultComm)[0]
 
     def test_shading_disabled_skips_the_lookup_table(self):
         grid = self._init_grid("--no-shading")
@@ -733,7 +785,7 @@ class TestMatlabGridSplit(unittest.TestCase):
         args = parse_cli_args(["--matlab-mesh", str(_MATLAB_MESH), "--no-shading"])
         grid_config = GridConfig(args, num_ranks, rank)
         grid, _, _, _ = init_config(TimeConfig(args), grid_config, OutputConfig(args), Path(self.tmpdir.name), False)
-        return init_grid(grid, grid_config, defaultComm)
+        return init_grid(grid, grid_config, defaultComm)[0]
 
     def test_blocks_of_all_ranks_make_up_the_serial_grid(self):
         serial = self._init_grid(num_ranks=1, rank=0)
@@ -791,7 +843,7 @@ class TestElmerGridCoordinates(unittest.TestCase):
         grid_config = GridConfig(args)
         grid, _, _, _ = init_config(TimeConfig(args), grid_config, OutputConfig(args), Path(self.tmpdir.name), False)
         with mock.patch.object(INIT, "read_elmer_mesh", return_value=self.mesh):
-            return init_grid(grid, grid_config, defaultComm)
+            return init_grid(grid, grid_config, defaultComm)[0]
 
     def test_lat_lon_are_the_cell_centers_of_the_mesh(self):
         grid = self._init_grid()
