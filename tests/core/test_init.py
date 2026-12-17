@@ -25,6 +25,7 @@ from ebfm.core.cli import parse_cli_args
 from ebfm.core.comm import defaultComm
 from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import ColumnDiscretizationConfig, OutputConfig
+from ebfm.core.config.output import EBM_OUTPUT_FIELDS, OUTPUT_FIELDS
 from ebfm.core.config.grid import GridConfig
 from ebfm.core.config.time import TimeConfig
 from ebfm.core.restart import (
@@ -712,6 +713,29 @@ class TestOutputConfig(unittest.TestCase):
         outfile.write_text("earlier output")
 
         self.assertEqual(self._init_io("--allow-output-overwrite")["outfile"], outfile)
+
+    def test_output_fields(self):
+        all_names = [field[0] for field in OUTPUT_FIELDS]
+        ebm_names = [field[0] for field in EBM_OUTPUT_FIELDS]
+        cases = {
+            "default": ([], all_names),
+            "default, coupled to ICON-Land": (["--couple-to-icon-land"], all_names + ebm_names),
+            "selected": (["--output-fields", "smb,subT"], ["smb", "subT"]),
+            "skipped": (["--skip-output-fields", "melt"], [name for name in all_names if name != "melt"]),
+        }
+        for case, (extra_args, expected) in cases.items():
+            with self.subTest(case):
+                args = parse_cli_args(["--matlab-mesh", str(_MATLAB_MESH), *extra_args])
+                self.assertEqual([field[0] for field in OutputConfig(args).output_fields], expected)
+
+    def test_output_dir_untouched_without_output(self):
+        self._init_io("--output-fields", "None")
+        self.assertFalse(Path(self._outdir()).exists())
+
+        outfile = self._init_io()["outfile"]
+        outfile.write_text("earlier output")
+        self._init_io("--output-fields", "None")
+        self.assertEqual(outfile.read_text(), "earlier output")
 
     def test_default_output_frequency_is_daily(self):
         io = self._init_io()

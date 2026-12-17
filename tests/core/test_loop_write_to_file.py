@@ -17,6 +17,7 @@ from ebfm.core.LOOP_write_to_file import _output_dimensions, main as write_outpu
 from ebfm.core.comm import defaultComm
 from ebfm.core.comm.distribution import ColumnDistribution
 from ebfm.core.config import ColumnDiscretizationConfig
+from ebfm.core.config.output import EBM_OUTPUT_FIELDS, OUTPUT_FIELDS
 
 NL = 4
 NY, NX = 3, 4
@@ -32,10 +33,10 @@ def _make_column():
     return ColumnDiscretizationConfig(nl=NL, split=(2,))
 
 
-# Mirrors the varname column of LOOP_write_to_file.main()'s varsout list, with
+# Mirrors the names in ebfm.core.config.output.OUTPUT_FIELDS, with
 # "shade" replaced by "is_shaded": the writer reads shade's data from that key
 # (see the source_key remap in main()), not from "shade" itself.
-# Update this alongside varsout when a variable is added, renamed or removed -
+# Update this alongside OUTPUT_FIELDS when a variable is added, renamed or removed -
 # a stale entry here surfaces as a KeyError naming the missing key.
 _OUTPUT_VARIABLES = (
     "smb",
@@ -114,7 +115,7 @@ def _unstructured_grid():
     }
 
 
-def _write_single_step(outdir, grid, extra_out=None):
+def _write_single_step(outdir, grid, extra_out=None, output_fields=OUTPUT_FIELDS):
     """
     Run the writer for a one-step simulation and return the closed output file.
 
@@ -125,6 +126,7 @@ def _write_single_step(outdir, grid, extra_out=None):
     @param[in] grid structured or unstructured grid dict (_structured_grid()/_unstructured_grid())
     @param[in] extra_out optional dict merged into the fabricated OUT before writing, for keys
                          _fake_out() doesn't declare (e.g. the conditional "ebm_diagnostics")
+    @param[in] output_fields entries of OUTPUT_FIELDS and EBM_OUTPUT_FIELDS to write
 
     @returns (path to the written NetCDF file, the writer's outfile dict, the OUT dict
              actually written)
@@ -134,7 +136,7 @@ def _write_single_step(outdir, grid, extra_out=None):
     if extra_out:
         out.update(extra_out)
     outfile_path = Path(outdir) / "output.nc"
-    io = {"outfile": outfile_path, "freqout": 1}
+    io = {"outfile": outfile_path, "freqout": 1, "output_fields": output_fields}
     time = {"TCUR": datetime(2020, 1, 1), "tn": 1}
 
     _, outfile = write_output({}, io, out, grid, 0, time, column, ColumnDistribution(defaultComm, grid["column_id"]))
@@ -206,6 +208,25 @@ class TestNetCDFOutputSmoke(unittest.TestCase):
                 np.testing.assert_allclose(flat[list(GLACIER_INDICES), :], out["subT"])
                 self.assertEqual(sub_t.count(), GPSUM * NL)
 
+    def test_only_selected_fields_written(self):
+        grids = {
+            "structured": (_structured_grid(), {"time", "x", "y", "z", "lon", "lat"}),
+            "unstructured": (_unstructured_grid(), {"time", "x", "y", "z", "lon", "lat"}),
+        }
+        fields = [field for field in OUTPUT_FIELDS if field[0] in ("subT", "smb", "shade")]
+        for name, (grid, always_written) in grids.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                path, _, out = _write_single_step(tmp, grid, output_fields=fields)
+
+                with Dataset(path) as nc:
+                    self.assertEqual(set(nc.variables), always_written | {"subT", "smb", "shade"})
+                    np.testing.assert_allclose(nc["smb"][0].compressed(), out["smb"])
+
+    def test_no_file_without_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, _ = _write_single_step(tmp, _structured_grid(), output_fields=[])
+            self.assertFalse(path.exists())
+
     def test_ebm_diagnostics_written_when_coupled_to_icon_land(self):
         """
         When coupled to ICON-Land, OUT["ebm_diagnostics"] (the results of EBFM's own
@@ -219,7 +240,10 @@ class TestNetCDFOutputSmoke(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             path, outfile, _ = _write_single_step(
-                tmp, _structured_grid(), extra_out={"ebm_diagnostics": ebm_diagnostics}
+                tmp,
+                _structured_grid(),
+                extra_out={"ebm_diagnostics": ebm_diagnostics},
+                output_fields=OUTPUT_FIELDS + EBM_OUTPUT_FIELDS,
             )
 
             varnames = [entry[0] for entry in outfile["varsout"]]

@@ -113,7 +113,7 @@ def init_config(
 
     io["homedir"] = Path(os.getcwd())  # Home directory
     io["outfile"] = output_config.output_dir / create_output_file_name(time_config.start_time)  # Output file
-    assert output_config.allow_overwrite or not io["outfile"].exists(), (
+    assert not output_config.output_fields or output_config.allow_overwrite or not io["outfile"].exists(), (
         f"Output file {io['outfile']} already exists! Please choose a different output directory or start "
         f"time, or pass --allow-output-overwrite to overwrite it."
     )
@@ -143,8 +143,11 @@ def init_config(
         output_config.output_frequency % time_config.time_step == timedelta()
     ), "Output frequency must be a multiple of the time step."
 
+    io["output_fields"] = output_config.output_fields
+
     # Ensure output and reboot directories exist
-    os.makedirs(output_config.output_dir, exist_ok=True)
+    if output_config.output_fields:
+        os.makedirs(output_config.output_dir, exist_ok=True)
 
     # Return the initialized parameters
     return grid, io, phys, column_config

@@ -175,10 +175,17 @@ class TestDefaults(unittest.TestCase):
         self.assertEqual(self.args.output_dir, Path("Output"))
         self.assertFalse(self.args.allow_output_overwrite)
         self.assertEqual(self.args.output_frequency, timedelta(days=1))
+        self.assertIsNone(self.args.output_fields)
 
 
 class TestOutputOptions(unittest.TestCase):
-    """--output-dir / --output-frequency parsing and checks."""
+    """--output-dir / --output-frequency / --output-fields / --skip-output-fields parsing and checks."""
+
+    def _assert_rejected(self, message: str, *args: str):
+        stderr = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(stderr):
+            _parse(*args)
+        self.assertIn(message, stderr.getvalue())
 
     def test_custom_values_accepted(self):
         args = _parse("--output-dir", "/scratch/run1", "--output-frequency", "PT6H")
@@ -199,6 +206,34 @@ class TestOutputOptions(unittest.TestCase):
             with self.subTest(case, value=value):
                 with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                     _parse("--output-frequency", value)
+
+    def test_fields_accepted(self):
+        cases = {
+            "no field": ("None", [], []),
+            "one field": ("smb", [], ["smb"]),
+            "several fields": ("smb,Tsurf, subT", [], ["smb", "Tsurf", "subT"]),
+            "EBM diagnostics coupled to ICON-Land": ("ebm_melt", ["--couple-to-icon-land"], ["ebm_melt"]),
+        }
+        for case, (value, extra, expected) in cases.items():
+            with self.subTest(case):
+                self.assertEqual(_parse("--output-fields", value, *extra).output_fields, expected)
+                self.assertEqual(_parse("--skip-output-fields", value, *extra).skip_output_fields, expected)
+
+    def test_invalid_fields_rejected(self):
+        cases = {
+            "unknown": ("smb,foo", "unknown field 'foo'"),
+            "wrong case": ("tsurf", "unknown field 'tsurf'"),
+            "empty": ("", "unknown field ''"),
+            "repeated": ("smb,smb", "only once"),
+            "EBM diagnostics without ICON-Land": ("smb,ebm_melt", "ebm_melt requires --couple-to-icon-land"),
+        }
+        for case, (value, message) in cases.items():
+            for option in ("--output-fields", "--skip-output-fields"):
+                with self.subTest(case, option=option):
+                    self._assert_rejected(message, option, value)
+
+    def test_fields_and_skipped_fields_rejected_together(self):
+        self._assert_rejected("not allowed with", "--output-fields", "smb", "--skip-output-fields", "melt")
 
     def test_frequency_must_be_multiple_of_time_step(self):
         cases = {
@@ -654,6 +689,7 @@ class TestConfigFile(unittest.TestCase):
             "shading = false\n"
             "[output]\n"
             "allow-output-overwrite = true\n"
+            'output-fields = ["smb", "subT"]\n'
             "[time]\n"
             'start-time = "1990-05-01T00:00:00"\n'
             "[performance]\n"
@@ -664,6 +700,11 @@ class TestConfigFile(unittest.TestCase):
         self.assertEqual(args.numba_threads, 2)
         self.assertFalse(args.shading)
         self.assertTrue(args.allow_output_overwrite)
+        self.assertEqual(args.output_fields, ["smb", "subT"])
+
+    def test_empty_array_of_output_fields(self):
+        args = self._parse('[output]\noutput-fields = [\n    # "smb",\n]\n', *_MATLAB)
+        self.assertEqual(args.output_fields, [])
 
     def test_unset_arguments_keep_their_defaults(self):
         args = self._parse('[mesh.matlab]\nmatlab-mesh = "mesh.mat"\n')
@@ -688,6 +729,18 @@ class TestConfigFile(unittest.TestCase):
             _MATLAB + ["--random-seed=-2"],
             "random_seed",
             -2,
+        ),
+        "list": (
+            '[output]\noutput-fields = ["smb", "subT"]\n',
+            _MATLAB + ["--output-fields", "Tsurf"],
+            "output_fields",
+            ["Tsurf"],
+        ),
+        "other output fields option": (
+            '[output]\noutput-fields = ["smb", "subT"]\n',
+            _MATLAB + ["--skip-output-fields", "melt"],
+            "output_fields",
+            None,
         ),
         "flag switched on": (
             "[output]\nallow-output-overwrite = false\n",
@@ -741,6 +794,11 @@ class TestConfigFile(unittest.TestCase):
             "flag not a boolean": "[performance]\nwith-gpu = 1\n",
             "value a boolean": "[performance]\nnumba-threads = true\n",
             "value a list": "[performance]\nnumba-threads = [1, 2]\n",
+            "output fields a string": '[output]\noutput-fields = "smb"\n',
+            "output fields not strings": "[output]\noutput-fields = [1]\n",
+            "output fields named None": '[output]\noutput-fields = ["None"]\n',
+            "output field with empty name": '[output]\noutput-fields = ["smb", ""]\n',
+            "unknown output field": '[output]\noutput-fields = ["foo"]\n',
             "unquoted time": "[time]\nstart-time = 1990-05-01T00:00:00\n",
             "invalid choice": '[time]\ncalendar = "julian"\n',
             "invalid type": '[performance]\nnumba-threads = "two"\n',
@@ -804,6 +862,9 @@ class TestConfigFileFromArgs(unittest.TestCase):
             "times": _CARRA2 + ["--start-time", "1990-05-01T00:00:00", "--end-time", "1990-05-02T00:00:00"],
             "time step as number": _MATLAB + ["--time-step", "3"],
             "durations": _MATLAB + ["--time-step", "PT1H", "--output-frequency", "PT6H"],
+            "output fields": _MATLAB + ["--output-fields", "smb, subT"],
+            "no output fields": _MATLAB + ["--output-fields", "None"],
+            "skipped output fields": _MATLAB + ["--skip-output-fields", "melt,subT"],
             "numbers": _MATLAB + ["--numba-threads", "2", "--random-seed=-3"],
             "flags": _CARRA2 + ["--fill-missing-elevation", "--no-shading", "--with-gpu", "--no-with-numba"],
             "choices": _MATLAB + ["--calendar", "year_of_360_days", "--log-level-console", "DEBUG"],
