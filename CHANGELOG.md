@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2025 EBFM Authors
 SPDX-License-Identifier: CC-BY-4.0
 -->
 
-# develop
+# v0.10.0
 
 * Add `--config-file FILE` to read command line arguments from a TOML file, one key per argument in the table of its section in `ebfm --help`, e.g. `start-time = "1990-05-01T00:00:00"` in `[time]`. The sections of `ebfm --help` are regrouped for this, e.g. `--create-partitioning` is now in `mesh.elmer`. Arguments on the command line override those in the file. https://github.com/EBFMorg/EBFM/pull/240
     * `--config-file-out FILE` writes the arguments of the run, from the command line and from `--config-file`, to the new config file `FILE`, so that `ebfm --config-file FILE` repeats the run.
