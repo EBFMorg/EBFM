@@ -22,12 +22,18 @@ class ColumnDistribution:
     """
     The distribution of the columns over the ranks of EBFM's communicator.
 
-    Every rank computes its own columns, local_column_ids. global_columns summarizes those of all ranks. column_gather
-    collects the columns of all ranks on the root rank, and redistribution moves them to contiguous chunks ordered by
-    id and back. redistribution is None on a single rank, and if it was not requested.
-
     Construction is collective: all ranks of the communicator must take part.
     """
+
+    comm: Comm
+    # Ids of the columns this rank computes, in the order of the grid
+    local_column_ids: NDArray[np.integer]
+    # Summary of the columns of all ranks
+    global_columns: GlobalColumns
+    # Collects the columns of all ranks on the root rank
+    column_gather: ColumnGather
+    # Moves the columns to contiguous chunks ordered by id and back; None on a single rank or if not requested
+    redistribution: ContiguousRedistribution | None
 
     def __init__(self, comm: Comm, column_ids: NDArray[np.integer], *, with_redistribution: bool = False):
         """
@@ -39,7 +45,7 @@ class ColumnDistribution:
         self.local_column_ids = column_ids
         self.global_columns = GlobalColumns.from_local_ids(comm, column_ids)
         self.column_gather = ColumnGather(comm, column_ids)
-        self.redistribution: ContiguousRedistribution | None = None
+        self.redistribution = None
         if with_redistribution and self.is_parallel:
             self.redistribution = ContiguousRedistribution(comm, column_ids, self.global_columns)
 
