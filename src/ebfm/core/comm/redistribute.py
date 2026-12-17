@@ -57,10 +57,10 @@ class ContiguousRedistribution:
     Redistributes per-column arrays from the columns each rank computes to contiguous chunks of all columns, and back.
 
     Every rank computes the columns of its partition, scattered over the range of column ids. In the contiguous
-    distribution, the r-th I/O rank holds the columns of the r-th of equally long ranges of ids, ordered by id, which
-    are the rows `rows` of the columns of all ranks ordered by id. The chunks of the I/O ranks hold equally many
-    columns, up to one, if no ids are missing in between, as for an Elmer mesh. Otherwise they differ in size, e.g. for
-    the glacier cells of a structured grid, and may be empty.
+    distribution, the r-th I/O rank holds the columns of the r-th of consecutive ranges of ids, ordered by id, which
+    are the rows `rows` of the columns of all ranks ordered by id. By default, the ranges are equally long, and the
+    chunks of the I/O ranks hold equally many columns, up to one, if no ids are missing in between, as for an Elmer
+    mesh. Otherwise they differ in size, e.g. for the glacier cells of a structured grid, and may be empty.
 
     Every io_stride-th rank is an I/O rank, starting from rank 0. The chunks of all other ranks are empty. With ranks
     placed node by node, io_stride = ranks per node gives one I/O rank per node.
@@ -71,13 +71,22 @@ class ContiguousRedistribution:
     order.
     """
 
-    def __init__(self, comm: Comm, column_ids: NDArray[np.integer], global_columns: GlobalColumns, io_stride: int = 1):
+    def __init__(
+        self,
+        comm: Comm,
+        column_ids: NDArray[np.integer],
+        global_columns: GlobalColumns,
+        io_stride: int = 1,
+        first_ids: NDArray[np.integer] | None = None,
+    ):
         """
         @param[in] comm communicator whose ranks hold the columns
         @param[in] column_ids global ids of the columns this rank holds (grid["column_id"]); no other rank may hold
             them, as ColumnDistribution.validate checks (the columns are independent, so there are no halos)
         @param[in] global_columns summary of the columns of all ranks
         @param[in] io_stride distance between the I/O ranks, 1 if all ranks are I/O ranks
+        @param[in] first_ids first id of the range of every I/O rank but the first, in increasing order, the same on
+            every rank; by default equally long ranges from global_columns.lowest_id to global_columns.highest_id
         """
         from mpi4py import MPI
 
@@ -89,14 +98,16 @@ class ContiguousRedistribution:
 
         self.global_columns = global_columns
 
-        # Block partition of the range of ids over the I/O ranks 0, io_stride, 2 * io_stride, ...: the r-th of them owns
-        # the ids from lowest_id + r * id_range // n_io_ranks on
+        # Block partition of the range of ids over the I/O ranks 0, io_stride, 2 * io_stride, ...: by default, the r-th
+        # of them owns the ids from lowest_id + (r * id_range) // n_io_ranks on
         n_io_ranks = len(range(0, comm.size, io_stride))
-        first_id_of_next_io_rank = (
-            self.global_columns.lowest_id
-            + np.arange(1, n_io_ranks, dtype=np.int64) * self.global_columns.id_range // n_io_ranks
-        )
-        owners = io_stride * np.searchsorted(first_id_of_next_io_rank, column_ids, side="right")
+        if first_ids is None:
+            first_ids = (
+                self.global_columns.lowest_id
+                + (np.arange(1, n_io_ranks, dtype=np.int64) * self.global_columns.id_range) // n_io_ranks
+            )
+        assert len(first_ids) == n_io_ranks - 1, f"Expected {n_io_ranks - 1} first ids, got {len(first_ids)}."
+        owners = io_stride * np.searchsorted(first_ids, column_ids, side="right")
 
         # Send the columns ordered by id, so that every rank receives each sender's columns ordered by id
         self._send_order = np.argsort(column_ids, kind="stable")
