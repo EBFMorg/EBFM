@@ -967,21 +967,6 @@ def validate_output_frequency_time_step_compat(args: Namespace, time_config) -> 
         )
 
 
-def validate_restart_parallel_compat(args: Namespace, comm) -> None:
-    """Check that no restart files are read or written in a run on several MPI ranks.
-
-    Must be called on every rank of comm.
-
-    @param[in] args parsed CLI arguments
-    @param[in] comm EBFM's MPI communicator
-    """
-    if (args.restart_dir is not None or args.restart_init) and comm.size > 1:
-        _cli_error(
-            f"Restart files (--restart-dir, --restart-init) are not supported for runs on several MPI ranks "
-            f"({comm.size} ranks). Please run on a single rank."
-        )
-
-
 def validate_partition_count(grid_config, comm) -> None:
     """Check that the partitioning of the grid has exactly one partition per MPI rank.
 
